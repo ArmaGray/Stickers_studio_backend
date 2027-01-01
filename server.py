@@ -32,7 +32,7 @@ from PIL import Image
 
 from crop_engine import crop_media_to_512
 from pixel_engine import convert_any_to_pixel_tgs
-from vectorizer import extract_animation_frames, generate_tgs, rasterize_svg_if_needed
+from vectorizer import extract_animation_frames, generate_tgs
 from parsers import (
     HEADERS,
     adapt_file_for_tg,
@@ -83,6 +83,13 @@ bot = Bot(token=BOT_TOKEN) if BOT_TOKEN else None
 dp = Dispatcher()
 router = Router()
 dp.include_router(router)
+
+def rasterize_svg_local(file_bytes: bytes) -> bytes:
+    head = file_bytes[:512].lstrip().lower()
+    if b"<svg" in head or head.startswith(b"<?xml"):
+        svg_str = file_bytes.decode("utf-8", errors="replace")
+        return resvg_py.svg_to_bytes(svg_string=svg_str, width=512, height=512)
+    return file_bytes
 
 async def get_bot_username() -> str:
     global BOT_USERNAME_CACHE
@@ -409,7 +416,7 @@ async def api_vectorize(request: web.Request):
                 is_vid = low.endswith((".mp4", ".webm", ".mov"))
                 frames, dur = extract_animation_frames(file_bytes, is_video=is_vid)
                 return generate_tgs(("gif_frames", frames, dur), effect_id)
-            img_b = rasterize_svg_if_needed(file_bytes)
+            img_b = rasterize_svg_local(file_bytes)
             return generate_tgs(("image", img_b), effect_id)
 
         tgs_bytes, stats = await loop.run_in_executor(None, _work)
