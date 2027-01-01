@@ -1,5 +1,4 @@
 import asyncio
-import base64
 import gc
 import gzip
 import io
@@ -244,11 +243,59 @@ async def create_telegram_packs(
                 lambda s=inp, pn=cur_name: bot.add_sticker_to_set(user_id=uid, name=pn, sticker=s)
             )
             cur_count += 1
-            await asyncio.sleep(0.2)
+            await asyncio.sleep(0.25)
 
     if cur_name is not None and cur_count > 0:
         created.append({"title": cur_title, "url": f"{link_base}{cur_name}", "count": cur_count})
     return created
+
+async def send_zip_or_single_to_chat(uid: int, items: List[Tuple[str, bytes, str]], zip_name: str, caption: str):
+    if len(items) == 1:
+        fname, fbytes, _ = items[0]
+        await safe_tg_call(
+            lambda: bot.send_document(
+                chat_id=uid,
+                document=BufferedInputFile(fbytes, filename=fname),
+                caption=caption,
+            )
+        )
+        return
+
+    chunk_size = 45 * 1024 * 1024
+    part_idx = 1
+    cur_buf = io.BytesIO()
+    cur_zf = zipfile.ZipFile(cur_buf, "w", zipfile.ZIP_STORED)
+    cur_bytes = 0
+
+    for fname, fbytes, _ in items:
+        if cur_bytes > 0 and cur_bytes + len(fbytes) > chunk_size:
+            cur_zf.close()
+            out_name = zip_name if part_idx == 1 else zip_name.replace(".zip", f"_part{part_idx}.zip")
+            await safe_tg_call(
+                lambda b=cur_buf.getvalue(), n=out_name: bot.send_document(
+                    chat_id=uid,
+                    document=BufferedInputFile(b, filename=n),
+                    caption=f"{caption} (часть {part_idx})",
+                )
+            )
+            part_idx += 1
+            cur_buf = io.BytesIO()
+            cur_zf = zipfile.ZipFile(cur_buf, "w", zipfile.ZIP_STORED)
+            cur_bytes = 0
+
+        cur_zf.writestr(fname, fbytes)
+        cur_bytes += len(fbytes)
+
+    cur_zf.close()
+    if cur_bytes > 0:
+        out_name = zip_name if part_idx == 1 else zip_name.replace(".zip", f"_part{part_idx}.zip")
+        await safe_tg_call(
+            lambda b=cur_buf.getvalue(), n=out_name: bot.send_document(
+                chat_id=uid,
+                document=BufferedInputFile(b, filename=n),
+                caption=caption,
+            )
+        )
 
 @web.middleware
 async def cors_middleware(request: web.Request, handler):
@@ -275,6 +322,291 @@ async def serve_miniapp(request: web.Request):
     if os.path.exists("index.html"):
         return web.FileResponse("index.html")
     return web.json_response({"ok": True, "status": "online"})
+
+# --- Фоновые воркеры ---
+
+async def bg_crop_worker(uid: int, action: str, pack_url: str, title: str, file_name: str, file_bytes: Optional[bytes]):
+    async with HEAVY_SEMAPHORE:
+        try:
+            loop = asyncio.get_running_loop()
+            processed_items: List[Tuple[str, bytes, str]] = []
+
+            if pack_url:
+                m = PACK_URL_RE.search(pack_url)
+                if not m:
+                    await bot.send_message(uid, "❌ Неверная ссылка на набор Telegram.")
+                    return
+                st_set = await safe_tg_call(lambda: bot.get_sticker_set(name=m.group(1)))
+                if title == "Sticker Pack 512" and st_set.title:
+                    title = st_set.title
+                for idx, stk in enumerate(st_set.stickers, 1):
+                    ext = ".tgs" if stk.is_animated else (".webm" if stk.is_video else ".webp")
+                    tg_f = await safe_tg_call(lambda: bot.get_file(stk.file_id))
+                    buf = io.BytesIO()
+                    await safe_tg_call(lambda: bot.download_file(tg_f.file_path, destination=buf))
+                    out_n, out_b, fmt = await loop.run_in_executor(
+                        None, crop_media_with_svg_support, buf.getvalue(), f"{idx:03d}_{m.group(1)}{ext}"
+                    )
+                    processed_items.append((out_n, out_b, fmt))
+                    gc.collect()
+            elif file_bytes:
+                if file_name.lower().endswith(".zip"):
+                    with zipfile.ZipFile(io.BytesIO(file_bytes), "r") as zf:
+                        entries = sorted([
+                            n for n in zf.namelist()
+                            if not n.endswith("/") and "__MACOSX" not in n
+                            and not os.path.basename(n).startswith(".")
+                            and n.lower().endswith(SUPPORTED_CROP_EXTS)
+                        ])
+                        for idx, en in enumerate(entries, 1):
+                            raw = zf.read(en)
+                            out_n, out_b, fmt = await loop.run_in_executor(
+                                None, crop_media_with_svg_support, raw, f"{idx:03d}_{os.path.basename(en)}"
+                            )
+                            processed_items.append((out_n, out_b, fmt))
+                            gc.collect()
+                else:
+                    out_n, out_b, fmt = await loop.run_in_executor(
+                        None, crop_media_with_svg_support, file_bytes, file_name
+                    )
+                    processed_items.append((out_n, out_b, fmt))
+
+            if not processed_items:
+                await bot.send_message(uid, "❌ Не удалось найти поддерживаемые файлы для обработки.")
+                return
+
+            if action in ("sticker", "emoji"):
+                packs = await create_telegram_packs(uid, processed_items, title, is_emoji=(action == "emoji"))
+                lines = [f"✅ Готово! Создано наборов: <b>{len(packs)}</b>"]
+                for p in packs:
+                    lines.append(f"• <a href=\"{p['url']}\">{p['title']}</a> ({p['count']} шт.)")
+                await bot.send_message(uid, "\n".join(lines), parse_mode="HTML")
+            else:
+                await send_zip_or_single_to_chat(
+                    uid, processed_items, "cropped_512.zip", f"✅ Кроп 512×512 завершён ({len(processed_items)} шт.)"
+                )
+        except Exception as e:
+            logger.exception("bg_crop_worker failed")
+            await bot.send_message(uid, f"❌ Ошибка при обработке (Кроп 512): {e}")
+        finally:
+            gc.collect()
+
+async def bg_vectorize_worker(uid: int, effect_id: str, file_name: str, file_bytes: bytes):
+    async with HEAVY_SEMAPHORE:
+        try:
+            loop = asyncio.get_running_loop()
+            low = file_name.lower()
+
+            def _work():
+                if low.endswith(".tgs") or file_bytes[:2] == b"\x1f\x8b":
+                    obj = json.loads(gzip.decompress(file_bytes).decode("utf-8"))
+                    return generate_tgs(("lottie", obj), effect_id)
+                if low.endswith(".json") or file_bytes.lstrip()[:1] == b"{":
+                    obj = json.loads(file_bytes.decode("utf-8"))
+                    return generate_tgs(("lottie", obj), effect_id)
+                if low.endswith((".gif", ".mp4", ".webm", ".mov")):
+                    is_vid = low.endswith((".mp4", ".webm", ".mov"))
+                    frames, dur = extract_animation_frames(file_bytes, is_video=is_vid)
+                    return generate_tgs(("gif_frames", frames, dur), effect_id)
+                img_b = rasterize_svg_local(file_bytes)
+                return generate_tgs(("image", img_b), effect_id)
+
+            tgs_bytes, _ = await loop.run_in_executor(None, _work)
+            kb = round(len(tgs_bytes) / 1024.0, 1)
+            stem = os.path.splitext(os.path.basename(file_name))[0] or "sticker"
+
+            await safe_tg_call(
+                lambda: bot.send_sticker(
+                    chat_id=uid, sticker=BufferedInputFile(tgs_bytes, filename=f"{stem}.tgs")
+                )
+            )
+            await safe_tg_call(
+                lambda: bot.send_document(
+                    chat_id=uid,
+                    document=BufferedInputFile(tgs_bytes, filename=f"{stem}.tgs"),
+                    caption=f"⚡ Векторный .TGS готов ({kb} КБ)",
+                )
+            )
+        except Exception as e:
+            logger.exception("bg_vectorize_worker failed")
+            await bot.send_message(uid, f"❌ Ошибка векторизации .TGS: {e}")
+        finally:
+            gc.collect()
+
+async def bg_pixel_worker(
+    uid: int, grid_size: int, palette: str, dither: bool, outline: bool, keep_white: bool, file_name: str, file_bytes: bytes
+):
+    async with HEAVY_SEMAPHORE:
+        try:
+            loop = asyncio.get_running_loop()
+            tgs_bytes, _ = await loop.run_in_executor(
+                None,
+                lambda: convert_any_to_pixel_tgs(
+                    file_bytes=file_bytes,
+                    grid_size=grid_size,
+                    palette_id=palette,
+                    dither=dither,
+                    outline=outline,
+                    speed=1.0,
+                    orig_name=file_name,
+                    keep_white=keep_white,
+                ),
+            )
+            kb = round(len(tgs_bytes) / 1024.0, 1)
+            stem = os.path.splitext(os.path.basename(file_name))[0] or "pixel"
+
+            await safe_tg_call(
+                lambda: bot.send_sticker(
+                    chat_id=uid, sticker=BufferedInputFile(tgs_bytes, filename=f"{stem}_pixel.tgs")
+                )
+            )
+            await safe_tg_call(
+                lambda: bot.send_document(
+                    chat_id=uid,
+                    document=BufferedInputFile(tgs_bytes, filename=f"{stem}_pixel.tgs"),
+                    caption=f"👾 Пиксель-арт .TGS готов ({kb} КБ)",
+                )
+            )
+        except Exception as e:
+            logger.exception("bg_pixel_worker failed")
+            await bot.send_message(uid, f"❌ Ошибка пикселизации: {e}")
+        finally:
+            gc.collect()
+
+async def bg_slice_worker(uid: int, cols: int, rows: int, action: str, title: str, file_name: str, file_bytes: bytes):
+    async with HEAVY_SEMAPHORE:
+        try:
+            loop = asyncio.get_running_loop()
+            all_slices: List[Tuple[str, bytes, str]] = []
+            enforce_512 = action == "emoji"
+
+            if file_name.lower().endswith(".zip"):
+                with zipfile.ZipFile(io.BytesIO(file_bytes), "r") as zf:
+                    pngs = sorted([
+                        n for n in zf.namelist()
+                        if n.lower().endswith(".png") and "__MACOSX" not in n
+                    ])
+                    for s_idx, pname in enumerate(pngs, 1):
+                        pieces = await loop.run_in_executor(
+                            None, slice_sheet_sync, zf.read(pname), cols, rows, enforce_512
+                        )
+                        for p_i, pb in enumerate(pieces, 1):
+                            all_slices.append((f"s{s_idx:02d}_{p_i:02d}.png", pb, "static"))
+            else:
+                pieces = await loop.run_in_executor(None, slice_sheet_sync, file_bytes, cols, rows, enforce_512)
+                for p_i, pb in enumerate(pieces, 1):
+                    all_slices.append((f"cut_{p_i:02d}.png", pb, "static"))
+
+            if not all_slices:
+                await bot.send_message(uid, "❌ Объекты на листе не найдены.")
+                return
+
+            if action == "emoji":
+                packs = await create_telegram_packs(uid, all_slices, title, is_emoji=True)
+                lines = [f"✅ Эмодзи-пак собран ({len(all_slices)} шт.):"]
+                for p in packs:
+                    lines.append(f"• <a href=\"{p['url']}\">{p['title']}</a> ({p['count']} шт.)")
+                await bot.send_message(uid, "\n".join(lines), parse_mode="HTML")
+            else:
+                await send_zip_or_single_to_chat(
+                    uid, all_slices, "sliced_512.zip", f"✂️ Нарезка завершена ({len(all_slices)} шт.)"
+                )
+        except Exception as e:
+            logger.exception("bg_slice_worker failed")
+            await bot.send_message(uid, f"❌ Ошибка при нарезке: {e}")
+        finally:
+            gc.collect()
+
+async def bg_scrape_worker(uid: int, url: str, selected: set, use_browser: bool, tg_mode: str):
+    async with HEAVY_SEMAPHORE:
+        try:
+            platform = detect_platform(url)
+            timeout = aiohttp.ClientTimeout(total=60, connect=15)
+            raw_files: List[Tuple[str, bytes]] = []
+
+            async with aiohttp.ClientSession(headers=HEADERS, timeout=timeout) as http:
+                if platform == "vk":
+                    raw_files = await fetch_vk_pack(http, url)
+                elif platform == "telegram":
+                    raw_files = await fetch_telegram_pack(bot, url)
+                elif platform == "line":
+                    raw_files = await fetch_line_pack(http, url)
+                elif platform == "kakao":
+                    raw_files = await fetch_kakao_pack(http, url)
+                else:
+                    media = {"images": set(), "anims": set(), "json": set()}
+                    net_jsons = []
+                    if use_browser:
+                        html, net_media, net_jsons = await fetch_with_playwright(url)
+                        html_media = extract_media_urls(html, url)
+                        for k in ("images", "anims", "json"):
+                            media[k] = net_media[k] | html_media[k]
+                    else:
+                        async with http.get(url) as resp:
+                            if resp.status != 200:
+                                await bot.send_message(uid, f"❌ Сайт вернул ошибку HTTP {resp.status}")
+                                return
+                            html = await resp.text(errors="ignore")
+                        media = extract_media_urls(html, url)
+
+                    tasks = []
+                    for cat in ("images", "anims", "json"):
+                        if cat in selected:
+                            for idx, f_url in enumerate(sorted(media[cat])[:120], 1):
+                                tasks.append((cat, idx, f_url))
+
+                    sem = asyncio.Semaphore(5)
+
+                    async def _dl(cat, idx, f_url):
+                        async with sem:
+                            try:
+                                async with http.get(f_url) as r:
+                                    if r.status == 200:
+                                        b = await r.read()
+                                        if b and len(b) <= 10 * 1024 * 1024:
+                                            name = re.sub(r"[^a-zA-Z0-9._-]", "_", os.path.basename(urlparse(f_url).path) or f"file_{idx}")
+                                            return f"{cat}/{idx:03d}_{name}", b
+                            except Exception:
+                                return None
+
+                    res = await asyncio.gather(*(_dl(c, i, u) for c, i, u in tasks))
+                    raw_files.extend([r for r in res if r])
+                    if "json" in selected:
+                        raw_files.extend(net_jsons)
+
+            if not raw_files:
+                await bot.send_message(
+                    uid,
+                    "⚠️ Не удалось выгрузить файлы по этой ссылке.\n"
+                    "Если это VK или закрытый SPA-сайт, возможно серверный IP заблокирован площадкой либо нужна браузерная загрузка.",
+                )
+                return
+
+            adapted_items: List[Tuple[str, bytes, str]] = []
+            for fname, fdata in raw_files:
+                if fname.startswith("vk_lottie/") and fname.endswith(".json"):
+                    try:
+                        tgs_b = gzip.compress(fdata, compresslevel=9)
+                        adapted_items.append((fname.replace("vk_lottie/", "vk_tgs/")[:-5] + ".tgs", tgs_b, "animated"))
+                    except Exception:
+                        pass
+                final_n, final_d = await adapt_file_for_tg(fname, fdata, tg_mode)
+                adapted_items.append((final_n, final_d, "static"))
+
+            domain = urlparse(url).netloc.replace(".", "_") or platform
+            await send_zip_or_single_to_chat(
+                uid,
+                adapted_items,
+                f"{domain}_media.zip",
+                f"🌐 Парсинг <b>{platform.upper()}</b> завершён ({len(adapted_items)} файлов)",
+            )
+        except Exception as e:
+            logger.exception("bg_scrape_worker failed")
+            await bot.send_message(uid, f"❌ Ошибка парсера: {e}")
+        finally:
+            gc.collect()
+
+# --- API Endpoints ---
 
 async def api_crop(request: web.Request):
     reader = await request.multipart()
@@ -305,80 +637,16 @@ async def api_crop(request: web.Request):
 
     if not uid:
         return web.json_response({"ok": False, "error": "Доступ запрещён"}, status=403)
+    if not file_bytes and not pack_url:
+        return web.json_response({"ok": False, "error": "Не передан файл или ссылка"}, status=400)
 
-    async with HEAVY_SEMAPHORE:
-        loop = asyncio.get_running_loop()
-        processed_items: List[Tuple[str, bytes, str]] = []
-
-        if pack_url:
-            m = PACK_URL_RE.search(pack_url)
-            if not m:
-                return web.json_response({"ok": False, "error": "Неверная ссылка на набор Telegram"}, status=400)
-            st_set = await safe_tg_call(lambda: bot.get_sticker_set(name=m.group(1)))
-            if title == "Sticker Pack 512" and st_set.title:
-                title = st_set.title
-            for idx, stk in enumerate(st_set.stickers, 1):
-                ext = ".tgs" if stk.is_animated else (".webm" if stk.is_video else ".webp")
-                tg_f = await safe_tg_call(lambda: bot.get_file(stk.file_id))
-                buf = io.BytesIO()
-                await safe_tg_call(lambda: bot.download_file(tg_f.file_path, destination=buf))
-                out_n, out_b, fmt = await loop.run_in_executor(
-                    None, crop_media_with_svg_support, buf.getvalue(), f"{idx:03d}_{m.group(1)}{ext}"
-                )
-                processed_items.append((out_n, out_b, fmt))
-                gc.collect()
-        elif file_bytes:
-            if file_name.lower().endswith(".zip"):
-                with zipfile.ZipFile(io.BytesIO(file_bytes), "r") as zf:
-                    entries = sorted([
-                        n for n in zf.namelist()
-                        if not n.endswith("/") and "__MACOSX" not in n
-                        and not os.path.basename(n).startswith(".")
-                        and n.lower().endswith(SUPPORTED_CROP_EXTS)
-                    ])
-                    for idx, en in enumerate(entries, 1):
-                        raw = zf.read(en)
-                        out_n, out_b, fmt = await loop.run_in_executor(
-                            None, crop_media_with_svg_support, raw, f"{idx:03d}_{os.path.basename(en)}"
-                        )
-                        processed_items.append((out_n, out_b, fmt))
-                        gc.collect()
-            else:
-                out_n, out_b, fmt = await loop.run_in_executor(
-                    None, crop_media_with_svg_support, file_bytes, file_name
-                )
-                processed_items.append((out_n, out_b, fmt))
-        else:
-            return web.json_response({"ok": False, "error": "Не передан файл или ссылка"}, status=400)
-
-        if not processed_items:
-            return web.json_response({"ok": False, "error": "Не удалось обработать файлы"}, status=400)
-
-        if action in ("sticker", "emoji"):
-            packs = await create_telegram_packs(uid, processed_items, title, is_emoji=(action == "emoji"))
-            return web.json_response({"ok": True, "type": "packs", "packs": packs, "count": len(processed_items)})
-
-        if len(processed_items) == 1:
-            fname, fbytes, _ = processed_items[0]
-            return web.Response(
-                body=fbytes,
-                headers={"Content-Disposition": f'attachment; filename="{fname}"', "Content-Type": "application/octet-stream"},
-            )
-
-        zip_buf = io.BytesIO()
-        with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_STORED) as zout:
-            for fname, fbytes, _ in processed_items:
-                zout.writestr(fname, fbytes)
-        return web.Response(
-            body=zip_buf.getvalue(),
-            headers={"Content-Disposition": 'attachment; filename="cropped_512.zip"', "Content-Type": "application/zip"},
-        )
+    asyncio.create_task(bg_crop_worker(uid, action, pack_url, title, file_name, file_bytes))
+    return web.json_response({"ok": True, "queued": True})
 
 async def api_vectorize(request: web.Request):
     reader = await request.multipart()
     uid = None
     effect_id = "none"
-    send_to_chat = False
     file_name = "image.png"
     file_bytes = None
 
@@ -390,8 +658,6 @@ async def api_vectorize(request: web.Request):
             uid = check_user_allowed(await part.text())
         elif part.name == "effect_id":
             effect_id = (await part.text()).strip() or "none"
-        elif part.name == "send_to_chat":
-            send_to_chat = (await part.text()).strip().lower() in ("1", "true", "yes")
         elif part.name == "file":
             file_name = part.filename or "image.png"
             file_bytes = await part.read()
@@ -401,37 +667,8 @@ async def api_vectorize(request: web.Request):
     if not file_bytes:
         return web.json_response({"ok": False, "error": "Файл не загружен"}, status=400)
 
-    async with HEAVY_SEMAPHORE:
-        loop = asyncio.get_running_loop()
-        low = file_name.lower()
-
-        def _work():
-            if low.endswith(".tgs") or file_bytes[:2] == b"\x1f\x8b":
-                obj = json.loads(gzip.decompress(file_bytes).decode("utf-8"))
-                return generate_tgs(("lottie", obj), effect_id)
-            if low.endswith(".json") or file_bytes.lstrip()[:1] == b"{":
-                obj = json.loads(file_bytes.decode("utf-8"))
-                return generate_tgs(("lottie", obj), effect_id)
-            if low.endswith((".gif", ".mp4", ".webm", ".mov")):
-                is_vid = low.endswith((".mp4", ".webm", ".mov"))
-                frames, dur = extract_animation_frames(file_bytes, is_video=is_vid)
-                return generate_tgs(("gif_frames", frames, dur), effect_id)
-            img_b = rasterize_svg_local(file_bytes)
-            return generate_tgs(("image", img_b), effect_id)
-
-        tgs_bytes, stats = await loop.run_in_executor(None, _work)
-        kb = round(len(tgs_bytes) / 1024.0, 1)
-
-        if send_to_chat and bot:
-            await bot.send_sticker(chat_id=uid, sticker=BufferedInputFile(tgs_bytes, filename="sticker.tgs"))
-
-        return web.json_response({
-            "ok": True,
-            "size_kb": kb,
-            "stats": stats,
-            "file_base64": base64.b64encode(tgs_bytes).decode("ascii"),
-            "filename": "sticker.tgs",
-        })
+    asyncio.create_task(bg_vectorize_worker(uid, effect_id, file_name, file_bytes))
+    return web.json_response({"ok": True, "queued": True})
 
 async def api_pixel(request: web.Request):
     reader = await request.multipart()
@@ -440,8 +677,7 @@ async def api_pixel(request: web.Request):
     palette = "orig"
     dither = False
     outline = False
-    speed = 1.0
-    send_to_chat = False
+    keep_white = True
     file_name = "item.png"
     file_bytes = None
 
@@ -459,10 +695,8 @@ async def api_pixel(request: web.Request):
             dither = (await part.text()).strip().lower() in ("1", "true", "yes")
         elif part.name == "outline":
             outline = (await part.text()).strip().lower() in ("1", "true", "yes")
-        elif part.name == "speed":
-            speed = float(await part.text() or 1.0)
-        elif part.name == "send_to_chat":
-            send_to_chat = (await part.text()).strip().lower() in ("1", "true", "yes")
+        elif part.name == "keep_white":
+            keep_white = (await part.text()).strip().lower() in ("1", "true", "yes")
         elif part.name == "file":
             file_name = part.filename or "item.png"
             file_bytes = await part.read()
@@ -472,29 +706,8 @@ async def api_pixel(request: web.Request):
     if not file_bytes:
         return web.json_response({"ok": False, "error": "Файл не загружен"}, status=400)
 
-    async with HEAVY_SEMAPHORE:
-        loop = asyncio.get_running_loop()
-        tgs_bytes, meta = await loop.run_in_executor(
-            None,
-            lambda: convert_any_to_pixel_tgs(
-                file_bytes=file_bytes,
-                grid_size=grid_size,
-                palette_id=palette,
-                dither=dither,
-                outline=outline,
-                speed=speed,
-                orig_name=file_name,
-            ),
-        )
-        if send_to_chat and bot:
-            await bot.send_sticker(chat_id=uid, sticker=BufferedInputFile(tgs_bytes, filename="pixel.tgs"))
-
-        return web.json_response({
-            "ok": True,
-            "meta": meta,
-            "file_base64": base64.b64encode(tgs_bytes).decode("ascii"),
-            "filename": "pixel.tgs",
-        })
+    asyncio.create_task(bg_pixel_worker(uid, grid_size, palette, dither, outline, keep_white, file_name, file_bytes))
+    return web.json_response({"ok": True, "queued": True})
 
 async def api_slice(request: web.Request):
     reader = await request.multipart()
@@ -530,43 +743,8 @@ async def api_slice(request: web.Request):
     if not file_bytes:
         return web.json_response({"ok": False, "error": "Файл не загружен"}, status=400)
 
-    async with HEAVY_SEMAPHORE:
-        loop = asyncio.get_running_loop()
-        all_slices: List[Tuple[str, bytes, str]] = []
-        enforce_512 = action == "emoji"
-
-        if file_name.lower().endswith(".zip"):
-            with zipfile.ZipFile(io.BytesIO(file_bytes), "r") as zf:
-                pngs = sorted([
-                    n for n in zf.namelist()
-                    if n.lower().endswith(".png") and "__MACOSX" not in n
-                ])
-                for s_idx, pname in enumerate(pngs, 1):
-                    pieces = await loop.run_in_executor(
-                        None, slice_sheet_sync, zf.read(pname), cols, rows, enforce_512
-                    )
-                    for p_i, pb in enumerate(pieces, 1):
-                        all_slices.append((f"s{s_idx:02d}_{p_i:02d}.png", pb, "static"))
-        else:
-            pieces = await loop.run_in_executor(None, slice_sheet_sync, file_bytes, cols, rows, enforce_512)
-            for p_i, pb in enumerate(pieces, 1):
-                all_slices.append((f"cut_{p_i:02d}.png", pb, "static"))
-
-        if not all_slices:
-            return web.json_response({"ok": False, "error": "Не найдены объекты на листе"}, status=400)
-
-        if action == "emoji":
-            packs = await create_telegram_packs(uid, all_slices, title, is_emoji=True)
-            return web.json_response({"ok": True, "type": "packs", "packs": packs, "count": len(all_slices)})
-
-        zip_buf = io.BytesIO()
-        with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_STORED) as zout:
-            for fname, fbytes, _ in all_slices:
-                zout.writestr(fname, fbytes)
-        return web.Response(
-            body=zip_buf.getvalue(),
-            headers={"Content-Disposition": 'attachment; filename="sliced_512.zip"', "Content-Type": "application/zip"},
-        )
+    asyncio.create_task(bg_slice_worker(uid, cols, rows, action, title, file_name, file_bytes))
+    return web.json_response({"ok": True, "queued": True})
 
 async def api_scrape(request: web.Request):
     data = await request.json()
@@ -581,80 +759,9 @@ async def api_scrape(request: web.Request):
     selected = set(data.get("selected") or ["images", "anims", "json"])
     use_browser = bool(data.get("use_browser", False))
     tg_mode = (data.get("tg_mode") or "raw").strip()
-    platform = detect_platform(url)
 
-    timeout = aiohttp.ClientTimeout(total=60, connect=15)
-    raw_files: List[Tuple[str, bytes]] = []
-
-    async with aiohttp.ClientSession(headers=HEADERS, timeout=timeout) as http:
-        if platform == "vk":
-            raw_files = await fetch_vk_pack(http, url)
-        elif platform == "telegram":
-            raw_files = await fetch_telegram_pack(bot, url)
-        elif platform == "line":
-            raw_files = await fetch_line_pack(http, url)
-        elif platform == "kakao":
-            raw_files = await fetch_kakao_pack(http, url)
-        else:
-            media = {"images": set(), "anims": set(), "json": set()}
-            net_jsons = []
-            if use_browser:
-                html, net_media, net_jsons = await fetch_with_playwright(url)
-                html_media = extract_media_urls(html, url)
-                for k in ("images", "anims", "json"):
-                    media[k] = net_media[k] | html_media[k]
-            else:
-                async with http.get(url) as resp:
-                    if resp.status != 200:
-                        return web.json_response({"ok": False, "error": f"HTTP {resp.status}"}, status=400)
-                    html = await resp.text(errors="ignore")
-                media = extract_media_urls(html, url)
-
-            tasks = []
-            for cat in ("images", "anims", "json"):
-                if cat in selected:
-                    for idx, f_url in enumerate(sorted(media[cat])[:120], 1):
-                        tasks.append((cat, idx, f_url))
-
-            sem = asyncio.Semaphore(5)
-
-            async def _dl(cat, idx, f_url):
-                async with sem:
-                    try:
-                        async with http.get(f_url) as r:
-                            if r.status == 200:
-                                b = await r.read()
-                                if b and len(b) <= 10 * 1024 * 1024:
-                                    name = re.sub(r"[^a-zA-Z0-9._-]", "_", os.path.basename(urlparse(f_url).path) or f"file_{idx}")
-                                    return f"{cat}/{idx:03d}_{name}", b
-                    except Exception:
-                        return None
-
-            res = await asyncio.gather(*(_dl(c, i, u) for c, i, u in tasks))
-            raw_files.extend([r for r in res if r])
-            if "json" in selected:
-                raw_files.extend(net_jsons)
-
-    if not raw_files:
-        return web.json_response({"ok": False, "error": "Файлы не найдены"}, status=404)
-
-    zip_buf = io.BytesIO()
-    with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for fname, fdata in raw_files:
-            if fname.startswith("vk_lottie/") and fname.endswith(".json"):
-                try:
-                    tgs_b = gzip.compress(fdata, compresslevel=9)
-                    zf.writestr(fname.replace("vk_lottie/", "vk_tgs/")[:-5] + ".tgs", tgs_b)
-                except Exception:
-                    pass
-            final_n, final_d = await adapt_file_for_tg(fname, fdata, tg_mode)
-            zf.writestr(final_n, final_d)
-
-    domain = urlparse(url).netloc.replace(".", "_") or platform
-    return web.Response(
-        body=zip_buf.getvalue(),
-        headers={"Content-Disposition": f'attachment; filename="{domain}_media.zip"', "Content-Type": "application/zip"},
-    )
+    asyncio.create_task(bg_scrape_worker(uid, url, selected, use_browser, tg_mode))
+    return web.json_response({"ok": True, "queued": True})
 
 @router.message(CommandStart())
 async def cmd_start(message: Message):
@@ -662,7 +769,7 @@ async def cmd_start(message: Message):
         return
     await message.answer(
         "🎨 <b>Sticker Studio Pro</b> готова к работе.\n"
-        "Откройте приложение по кнопке меню слева от поля ввода.",
+        "Откройте приложение по кнопке меню слева от поля ввода — все готовые файлы и паки будут приходить прямо сюда.",
         parse_mode="HTML",
     )
 
