@@ -928,9 +928,11 @@
       const badge = document.getElementById(badgeId);
       if (inp.files && inp.files[0]) {
         const f = inp.files[0];
+        const kb = (f.size / 1024).toFixed(1);
         const mb = (f.size / (1024 * 1024)).toFixed(2);
+        const sizeStr = f.size >= 1024 * 1024 ? `${mb} МБ` : `${kb} КБ`;
         badge.style.display = "block";
-        badge.textContent = `📄 ${f.name} (${mb} МБ)`;
+        badge.textContent = `📄 ${f.name} (${sizeStr})`;
       } else {
         badge.style.display = "none";
       }
@@ -1016,6 +1018,42 @@
       el.innerHTML = html;
     }
 
+    // Универсальная отправка файла в base64 JSON (обходит баг iOS WebView с FormData File)
+    function fileToBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const res = reader.result || "";
+          const commaIdx = res.indexOf(",");
+          resolve(commaIdx >= 0 ? res.slice(commaIdx + 1) : res);
+        };
+        reader.onerror = () => reject(new Error("Не удалось прочитать файл с устройства. Попробуйте выбрать его из папки «Файлы»."));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function postJsonSafe(url, payload) {
+      let resp;
+      try {
+        resp = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+      } catch (netErr) {
+        // Если сервер только что уснул и оборвал первый запрос — пробуем разбудить и повторить один раз
+        await wakeServer();
+        resp = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+      }
+      const data = await resp.json();
+      if (!data.ok) throw new Error(data.error || `Ошибка сервера (${resp.status})`);
+      return data;
+    }
+
     // 1. КРОП 512
     async function runCrop() {
       const base = getApiBase();
@@ -1030,18 +1068,20 @@
         return showError("crop", "Загрузите файл/архив или вставьте ссылку на набор Telegram.");
       }
 
-      const fd = new FormData();
-      fd.append("user_id", CURRENT_USER_ID);
-      fd.append("action", action);
-      fd.append("title", title);
-      if (urlVal) fd.append("pack_url", urlVal);
-      if (fileInp.files && fileInp.files[0]) fd.append("file", fileInp.files[0]);
-
       setLoading("crop", true);
       try {
-        const resp = await fetch(`${base}/api/crop`, { method: "POST", body: fd });
-        const data = await resp.json();
-        if (!data.ok) throw new Error(data.error || "Ошибка сервера");
+        const payload = {
+          user_id: CURRENT_USER_ID,
+          action,
+          title,
+          pack_url: urlVal,
+        };
+        if (fileInp.files && fileInp.files[0]) {
+          const f = fileInp.files[0];
+          payload.file_name = f.name;
+          payload.file_base64 = await fileToBase64(f);
+        }
+        await postJsonSafe(`${base}/api/crop`, payload);
         const modeNote = action === "single_sticker"
           ? "Готовый стикер 512×512 через пару секунд придёт вам в чат."
           : "Готовый файл, ZIP-архив или ссылка на набор придёт вам в личный чат Telegram.";
@@ -1063,17 +1103,16 @@
         return showError("vec", "Сначала выберите файл (PNG, SVG, GIF, MP4 или JSON).");
       }
 
-      const fd = new FormData();
-      fd.append("user_id", CURRENT_USER_ID);
-      fd.append("effect_id", document.getElementById("vec-effect").value);
-      fd.append("send_to_chat", "true");
-      fd.append("file", fileInp.files[0]);
-
       setLoading("vec", true);
       try {
-        const resp = await fetch(`${base}/api/vectorize`, { method: "POST", body: fd });
-        const data = await resp.json();
-        if (!data.ok) throw new Error(data.error || "Ошибка конвертации");
+        const f = fileInp.files[0];
+        const payload = {
+          user_id: CURRENT_USER_ID,
+          effect_id: document.getElementById("vec-effect").value,
+          file_name: f.name,
+          file_base64: await fileToBase64(f),
+        };
+        await postJsonSafe(`${base}/api/vectorize`, payload);
         showResult("vec", `✅ <b>Векторизация запущена!</b><br/>Готовый стикер <b>.TGS</b> (и файлом, и стикером) через пару секунд появится в вашем чате с ботом.`);
       } catch (e) {
         showError("vec", e.message);
@@ -1092,22 +1131,21 @@
         return showError("px", "Выберите файл для конвертации в пиксель-арт.");
       }
 
-      const fd = new FormData();
-      fd.append("user_id", CURRENT_USER_ID);
-      fd.append("grid_size", document.getElementById("px-grid").value);
-      fd.append("palette", document.getElementById("px-palette").value);
-      fd.append("dither", document.getElementById("px-dither").checked ? "true" : "false");
-      fd.append("outline", document.getElementById("px-outline").checked ? "true" : "false");
-      fd.append("keep_white", document.getElementById("px-keep-white").checked ? "true" : "false");
-      fd.append("send_to_chat", "true");
-      fd.append("file", fileInp.files[0]);
-
       setLoading("px", true);
       try {
-        const resp = await fetch(`${base}/api/pixel`, { method: "POST", body: fd });
-        const data = await resp.json();
-        if (!data.ok) throw new Error(data.error || "Ошибка пикселизации");
-        showResult("px", `✅ <b>Пиксель-стикер .TGS готов!</b><br/>Проверьте чат с ботом — стикер и исходный файл <code>.tgs</code> уже отправлены вам.`);
+        const f = fileInp.files[0];
+        const payload = {
+          user_id: CURRENT_USER_ID,
+          grid_size: Number(document.getElementById("px-grid").value),
+          palette: document.getElementById("px-palette").value,
+          dither: document.getElementById("px-dither").checked,
+          outline: document.getElementById("px-outline").checked,
+          keep_white: document.getElementById("px-keep-white").checked,
+          file_name: f.name,
+          file_base64: await fileToBase64(f),
+        };
+        await postJsonSafe(`${base}/api/pixel`, payload);
+        showResult("px", `✅ <b>Пиксель-стикер .TGS запущен!</b><br/>Проверьте чат с ботом через пару секунд — стикер и исходный файл <code>.tgs</code> придут туда.`);
       } catch (e) {
         showError("px", e.message);
       } finally {
@@ -1125,19 +1163,19 @@
         return showError("sl", "Загрузите PNG-лист или .ZIP архив.");
       }
 
-      const fd = new FormData();
-      fd.append("user_id", CURRENT_USER_ID);
-      fd.append("cols", document.getElementById("sl-cols").value);
-      fd.append("rows", document.getElementById("sl-rows").value);
-      fd.append("action", getPillValue("sl-actions"));
-      fd.append("title", document.getElementById("sl-title").value.trim() || "Emoji Pack 512");
-      fd.append("file", fileInp.files[0]);
-
       setLoading("sl", true);
       try {
-        const resp = await fetch(`${base}/api/slice`, { method: "POST", body: fd });
-        const data = await resp.json();
-        if (!data.ok) throw new Error(data.error || "Ошибка нарезки");
+        const f = fileInp.files[0];
+        const payload = {
+          user_id: CURRENT_USER_ID,
+          cols: Number(document.getElementById("sl-cols").value),
+          rows: Number(document.getElementById("sl-rows").value),
+          action: getPillValue("sl-actions"),
+          title: document.getElementById("sl-title").value.trim() || "Emoji Pack 512",
+          file_name: f.name,
+          file_base64: await fileToBase64(f),
+        };
+        await postJsonSafe(`${base}/api/slice`, payload);
         showResult("sl", `✅ <b>Нарезка запущена!</b><br/>Архив или ссылка на готовый эмодзи-пак придёт вам в чат с ботом.`);
       } catch (e) {
         showError("sl", e.message);
@@ -1163,19 +1201,13 @@
 
       setLoading("sc", true);
       try {
-        const resp = await fetch(`${base}/api/scrape`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            user_id: CURRENT_USER_ID,
-            url: urlVal,
-            tg_mode: getPillValue("sc-mode"),
-            selected,
-            use_browser: document.getElementById("sc-browser").checked,
-          }),
+        await postJsonSafe(`${base}/api/scrape`, {
+          user_id: CURRENT_USER_ID,
+          url: urlVal,
+          tg_mode: getPillValue("sc-mode"),
+          selected,
+          use_browser: document.getElementById("sc-browser").checked,
         });
-        const data = await resp.json();
-        if (!data.ok) throw new Error(data.error || "Ошибка запуска парсера");
         showResult("sc", `✅ <b>Парсинг запущен в фоне!</b><br/>Архив с выгруженными файлами придёт вам в чат с ботом через 10–40 секунд.`);
       } catch (e) {
         showError("sc", e.message);
@@ -1184,7 +1216,6 @@
       }
     }
 
-    // Инициализация видимости поля названия пака при загрузке
     document.getElementById("crop-title-block").style.display = "none";
   </script>
 </body>
