@@ -83,12 +83,14 @@ dp = Dispatcher()
 router = Router()
 dp.include_router(router)
 
+
 def rasterize_svg_local(file_bytes: bytes) -> bytes:
     head = file_bytes[:512].lstrip().lower()
     if b"<svg" in head or head.startswith(b"<?xml"):
         svg_str = file_bytes.decode("utf-8", errors="replace")
         return resvg_py.svg_to_bytes(svg_string=svg_str, width=512, height=512)
     return file_bytes
+
 
 async def get_bot_username() -> str:
     global BOT_USERNAME_CACHE
@@ -97,6 +99,7 @@ async def get_bot_username() -> str:
     me = await bot.get_me()
     BOT_USERNAME_CACHE = me.username
     return BOT_USERNAME_CACHE
+
 
 async def safe_tg_call(coro_factory, max_retries: int = 5):
     for attempt in range(max_retries):
@@ -109,12 +112,14 @@ async def safe_tg_call(coro_factory, max_retries: int = 5):
                 raise
             await asyncio.sleep(1.5 * (attempt + 1))
 
+
 def check_user_allowed(uid_raw) -> Optional[int]:
     try:
         uid = int(str(uid_raw).strip())
         return uid if uid in ALLOWED_USERS else None
     except Exception:
         return None
+
 
 def crop_media_with_svg_support(file_bytes: bytes, orig_name: str) -> Tuple[str, bytes, str]:
     ext = os.path.splitext(orig_name)[1].lower()
@@ -124,6 +129,7 @@ def crop_media_with_svg_support(file_bytes: bytes, orig_name: str) -> Tuple[str,
         png_rendered = resvg_py.svg_to_bytes(svg_string=svg_str, width=512, height=512)
         return crop_media_to_512(png_rendered, f"{stem}.png")
     return crop_media_to_512(file_bytes, orig_name)
+
 
 def trim_and_fit_512_sheet(rgba_array: np.ndarray, enforce_limit_512kb: bool = False) -> Optional[bytes]:
     if rgba_array.size == 0 or rgba_array.shape[2] < 4:
@@ -155,6 +161,7 @@ def trim_and_fit_512_sheet(rgba_array: np.ndarray, enforce_limit_512kb: bool = F
         if ok9:
             data = enc9.tobytes()
     return data
+
 
 def slice_sheet_sync(raw_bytes: bytes, cols: int, rows: int, enforce_512kb: bool = False) -> List[bytes]:
     target_count = cols * rows
@@ -204,6 +211,7 @@ def slice_sheet_sync(raw_bytes: bytes, cols: int, rows: int, enforce_512kb: bool
                     results.append(out)
     return results
 
+
 async def create_telegram_packs(
     uid: int,
     items: List[Tuple[str, bytes, str]],
@@ -248,6 +256,7 @@ async def create_telegram_packs(
     if cur_name is not None and cur_count > 0:
         created.append({"title": cur_title, "url": f"{link_base}{cur_name}", "count": cur_count})
     return created
+
 
 async def send_zip_or_single_to_chat(uid: int, items: List[Tuple[str, bytes, str]], zip_name: str, caption: str):
     if len(items) == 1:
@@ -297,6 +306,7 @@ async def send_zip_or_single_to_chat(uid: int, items: List[Tuple[str, bytes, str
             )
         )
 
+
 @web.middleware
 async def cors_middleware(request: web.Request, handler):
     if request.method == "OPTIONS":
@@ -315,13 +325,16 @@ async def cors_middleware(request: web.Request, handler):
     resp.headers["Access-Control-Allow-Headers"] = "Content-Type, X-User-Id"
     return resp
 
+
 async def api_health(request: web.Request):
     return web.json_response({"ok": True, "status": "online"})
 
+
 async def serve_miniapp(request: web.Request):
     if os.path.exists("index.html"):
-        return web.FileResponse("index.html")
+        return web.FileResponse("index.html", headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
     return web.json_response({"ok": True, "status": "online"})
+
 
 # --- Фоновые воркеры ---
 
@@ -391,27 +404,33 @@ async def bg_crop_worker(uid: int, action: str, pack_url: str, title: str, file_
         finally:
             gc.collect()
 
+
 async def bg_vectorize_worker(uid: int, effect_id: str, file_name: str, file_bytes: bytes):
     async with HEAVY_SEMAPHORE:
         try:
             loop = asyncio.get_running_loop()
             low = file_name.lower()
 
-            def _work():
+            def _work() -> bytes:
+                # 1. Готовый TGS
                 if low.endswith(".tgs") or file_bytes[:2] == b"\x1f\x8b":
                     obj = json.loads(gzip.decompress(file_bytes).decode("utf-8"))
                     return generate_tgs(("lottie", obj), effect_id)
+                # 2. Готовый Lottie JSON
                 if low.endswith(".json") or file_bytes.lstrip()[:1] == b"{":
                     obj = json.loads(file_bytes.decode("utf-8"))
                     return generate_tgs(("lottie", obj), effect_id)
+                # 3. Анимация GIF / видео -> передаём кортеж (("gif_frames", (frames, total_frames)), effect_id)
                 if low.endswith((".gif", ".mp4", ".webm", ".mov")):
                     is_vid = low.endswith((".mp4", ".webm", ".mov"))
-                    frames, dur = extract_animation_frames(file_bytes, is_video=is_vid)
-                    return generate_tgs(("gif_frames", frames, dur), effect_id)
+                    frames, total_frames = extract_animation_frames(file_bytes, is_video=is_vid)
+                    return generate_tgs(("gif_frames", (frames, total_frames)), effect_id)
+                # 4. Статичное изображение / SVG -> передаём ("image", img_bytes)
                 img_b = rasterize_svg_local(file_bytes)
                 return generate_tgs(("image", img_b), effect_id)
 
-            tgs_bytes, _ = await loop.run_in_executor(None, _work)
+            # vectorizer.generate_tgs возвращает только bytes!
+            tgs_bytes = await loop.run_in_executor(None, _work)
             kb = round(len(tgs_bytes) / 1024.0, 1)
             stem = os.path.splitext(os.path.basename(file_name))[0] or "sticker"
 
@@ -432,6 +451,7 @@ async def bg_vectorize_worker(uid: int, effect_id: str, file_name: str, file_byt
             await bot.send_message(uid, f"❌ Ошибка векторизации .TGS: {e}")
         finally:
             gc.collect()
+
 
 async def bg_pixel_worker(
     uid: int, grid_size: int, palette: str, dither: bool, outline: bool, keep_white: bool, file_name: str, file_bytes: bytes
@@ -472,6 +492,7 @@ async def bg_pixel_worker(
             await bot.send_message(uid, f"❌ Ошибка пикселизации: {e}")
         finally:
             gc.collect()
+
 
 async def bg_slice_worker(uid: int, cols: int, rows: int, action: str, title: str, file_name: str, file_bytes: bytes):
     async with HEAVY_SEMAPHORE:
@@ -516,6 +537,7 @@ async def bg_slice_worker(uid: int, cols: int, rows: int, action: str, title: st
             await bot.send_message(uid, f"❌ Ошибка при нарезке: {e}")
         finally:
             gc.collect()
+
 
 async def bg_scrape_worker(uid: int, url: str, selected: set, use_browser: bool, tg_mode: str):
     async with HEAVY_SEMAPHORE:
@@ -606,6 +628,7 @@ async def bg_scrape_worker(uid: int, url: str, selected: set, use_browser: bool,
         finally:
             gc.collect()
 
+
 # --- API Endpoints ---
 
 async def api_crop(request: web.Request):
@@ -643,6 +666,7 @@ async def api_crop(request: web.Request):
     asyncio.create_task(bg_crop_worker(uid, action, pack_url, title, file_name, file_bytes))
     return web.json_response({"ok": True, "queued": True})
 
+
 async def api_vectorize(request: web.Request):
     reader = await request.multipart()
     uid = None
@@ -669,6 +693,7 @@ async def api_vectorize(request: web.Request):
 
     asyncio.create_task(bg_vectorize_worker(uid, effect_id, file_name, file_bytes))
     return web.json_response({"ok": True, "queued": True})
+
 
 async def api_pixel(request: web.Request):
     reader = await request.multipart()
@@ -709,6 +734,7 @@ async def api_pixel(request: web.Request):
     asyncio.create_task(bg_pixel_worker(uid, grid_size, palette, dither, outline, keep_white, file_name, file_bytes))
     return web.json_response({"ok": True, "queued": True})
 
+
 async def api_slice(request: web.Request):
     reader = await request.multipart()
     uid = None
@@ -746,6 +772,7 @@ async def api_slice(request: web.Request):
     asyncio.create_task(bg_slice_worker(uid, cols, rows, action, title, file_name, file_bytes))
     return web.json_response({"ok": True, "queued": True})
 
+
 async def api_scrape(request: web.Request):
     data = await request.json()
     uid = check_user_allowed(data.get("user_id"))
@@ -763,6 +790,7 @@ async def api_scrape(request: web.Request):
     asyncio.create_task(bg_scrape_worker(uid, url, selected, use_browser, tg_mode))
     return web.json_response({"ok": True, "queued": True})
 
+
 @router.message(CommandStart())
 async def cmd_start(message: Message):
     if message.from_user.id not in ALLOWED_USERS:
@@ -772,6 +800,7 @@ async def cmd_start(message: Message):
         "Откройте приложение по кнопке меню слева от поля ввода — все готовые файлы и паки будут приходить прямо сюда.",
         parse_mode="HTML",
     )
+
 
 async def main():
     app = web.Application(middlewares=[cors_middleware], client_max_size=150 * 1024 * 1024)
@@ -810,6 +839,7 @@ async def main():
                 logger.warning(f"Menu button warning: {e}")
 
     await asyncio.Event().wait()
+
 
 if __name__ == "__main__":
     asyncio.run(main())
