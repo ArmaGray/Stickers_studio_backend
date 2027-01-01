@@ -388,7 +388,15 @@ async def bg_crop_worker(uid: int, action: str, pack_url: str, title: str, file_
                 await bot.send_message(uid, "❌ Не удалось найти поддерживаемые файлы для обработки.")
                 return
 
-            if action in ("sticker", "emoji"):
+            if action == "single_sticker":
+                fname, fbytes, _ = processed_items[0]
+                await safe_tg_call(
+                    lambda: bot.send_sticker(
+                        chat_id=uid,
+                        sticker=BufferedInputFile(fbytes, filename=fname),
+                    )
+                )
+            elif action in ("sticker", "emoji"):
                 packs = await create_telegram_packs(uid, processed_items, title, is_emoji=(action == "emoji"))
                 lines = [f"✅ Готово! Создано наборов: <b>{len(packs)}</b>"]
                 for p in packs:

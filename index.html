@@ -11,7 +11,6 @@
       --cyan: #00FBFF;
       --violet: #7F00FF;
       --glass-bg: rgba(255, 255, 255, 0.09);
-      --glass-bg-strong: #0d1024;
       --glass-border: rgba(255, 255, 255, 0.22);
       --text-main: #FFFFFF;
       --text-dim: rgba(255, 255, 255, 0.78);
@@ -286,7 +285,7 @@
 
     .pill-group {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(95px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
       gap: 8px;
       margin-bottom: 12px;
     }
@@ -407,19 +406,6 @@
 
     .result-box * {
       color: #FFFFFF !important;
-    }
-
-    .result-link {
-      display: block;
-      margin-top: 9px;
-      padding: 11px 12px;
-      border-radius: 12px;
-      background: rgba(255, 255, 255, 0.16);
-      color: #00FBFF !important;
-      font-weight: 700;
-      text-decoration: none;
-      text-align: center;
-      border: 1px solid rgba(0, 251, 255, 0.45);
     }
 
     .error-box {
@@ -576,10 +562,10 @@
       <div id="pane-crop" class="tab-pane active">
         <div class="card glass">
           <h3 class="section-title">Кроп 512×512 & Сборка паков</h3>
-          <p class="section-desc">Готовый файл, ZIP-архив или ссылка на набор сразу приходят вам в чат от бота.</p>
+          <p class="section-desc">Готовый файл, стикер, ZIP-архив или ссылка на набор сразу приходят вам в чат от бота.</p>
 
           <div class="dropzone">
-            <input type="file" id="crop-file" onchange="showFileName('crop-file', 'crop-fname')" />
+            <input type="file" id="crop-file" onchange="handleCropFileChange()" />
             <div class="dropzone-icon">📦</div>
             <div class="dropzone-text">Выберите файл или .ZIP архив</div>
             <div class="dropzone-hint">PNG, SVG, WEBP, TGS, JSON, GIF, MP4, ZIP</div>
@@ -587,17 +573,20 @@
           </div>
 
           <label class="field-label">Или ссылка на стикерпак / эмодзипак Telegram</label>
-          <input type="text" id="crop-url" placeholder="https://t.me/addstickers/..." />
+          <input type="text" id="crop-url" placeholder="https://t.me/addstickers/..." oninput="updateCropOptionsVisibility()" />
 
           <label class="field-label">Что сделать с результатом?</label>
           <div class="pill-group" id="crop-actions">
-            <div class="glass-pill active" data-val="zip" onclick="selectPill('crop-actions', this)">📩 Файл/ZIP в чат</div>
-            <div class="glass-pill" data-val="sticker" onclick="selectPill('crop-actions', this)">🎨 Стикерпак</div>
-            <div class="glass-pill" data-val="emoji" onclick="selectPill('crop-actions', this)">😀 Эмодзи-пак</div>
+            <div class="glass-pill active" id="pill-crop-zip" data-val="zip" onclick="selectCropAction(this)">📩 Файл/ZIP</div>
+            <div class="glass-pill" id="pill-crop-single-sticker" data-val="single_sticker" style="display: none;" onclick="selectCropAction(this)">✨ Стикером в чат</div>
+            <div class="glass-pill" id="pill-crop-sticker" data-val="sticker" onclick="selectCropAction(this)">🎨 Стикерпак</div>
+            <div class="glass-pill" id="pill-crop-emoji" data-val="emoji" onclick="selectCropAction(this)">😀 Эмодзи-пак</div>
           </div>
 
-          <label class="field-label">Название набора (для пака)</label>
-          <input type="text" id="crop-title" placeholder="Мой набор 512" />
+          <div id="crop-title-block">
+            <label class="field-label">Название набора (для пака)</label>
+            <input type="text" id="crop-title" placeholder="Мой набор 512" />
+          </div>
 
           <button class="btn-primary" onclick="runCrop()">Запустить обработку</button>
           <div class="loader-box" id="crop-loader">⏳ Отправляем задачу на сервер...<div class="progress-track"><div class="progress-fill"></div></div></div>
@@ -947,6 +936,44 @@
       }
     }
 
+    function handleCropFileChange() {
+      showFileName("crop-file", "crop-fname");
+      updateCropOptionsVisibility();
+    }
+
+    function updateCropOptionsVisibility() {
+      const fileInp = document.getElementById("crop-file");
+      const urlVal = document.getElementById("crop-url").value.trim();
+      const singlePill = document.getElementById("pill-crop-single-sticker");
+      const zipPill = document.getElementById("pill-crop-zip");
+
+      let isSingleFile = false;
+      if (!urlVal && fileInp.files && fileInp.files[0]) {
+        const fname = fileInp.files[0].name.toLowerCase();
+        if (!fname.endsWith(".zip")) {
+          isSingleFile = true;
+        }
+      }
+
+      if (isSingleFile) {
+        singlePill.style.display = "block";
+        zipPill.textContent = "📩 Файлом в чат";
+      } else {
+        singlePill.style.display = "none";
+        zipPill.textContent = "📩 Файл/ZIP";
+        if (singlePill.classList.contains("active")) {
+          selectCropAction(zipPill);
+        }
+      }
+    }
+
+    function selectCropAction(el) {
+      selectPill("crop-actions", el);
+      const val = el.getAttribute("data-val");
+      const titleBlock = document.getElementById("crop-title-block");
+      titleBlock.style.display = (val === "sticker" || val === "emoji") ? "block" : "none";
+    }
+
     function detectUrlBadge(val) {
       const u = val.toLowerCase();
       const b = document.getElementById("scrape-badge");
@@ -989,7 +1016,7 @@
       el.innerHTML = html;
     }
 
-    // 1. КРОП 512 (фоновая отправка в чат)
+    // 1. КРОП 512
     async function runCrop() {
       const base = getApiBase();
       if (!base) return showError("crop", "Не задан URL сервера в настройках ⚙️");
@@ -1015,7 +1042,10 @@
         const resp = await fetch(`${base}/api/crop`, { method: "POST", body: fd });
         const data = await resp.json();
         if (!data.ok) throw new Error(data.error || "Ошибка сервера");
-        showResult("crop", `✅ <b>Задача принята!</b><br/>Как только обработка завершится, бот пришлёт готовый файл, ZIP-архив или ссылку на набор вам в личный чат Telegram.`);
+        const modeNote = action === "single_sticker"
+          ? "Готовый стикер 512×512 через пару секунд придёт вам в чат."
+          : "Готовый файл, ZIP-архив или ссылка на набор придёт вам в личный чат Telegram.";
+        showResult("crop", `✅ <b>Задача принята!</b><br/>${modeNote}`);
       } catch (e) {
         showError("crop", e.message);
       } finally {
@@ -1116,7 +1146,7 @@
       }
     }
 
-    // 4. ПАРСЕР (фоновая задача -> ZIP в чат)
+    // 4. ПАРСЕР
     async function runScrape() {
       const base = getApiBase();
       if (!base) return showError("sc", "Не задан URL сервера в настройках ⚙️");
@@ -1146,13 +1176,16 @@
         });
         const data = await resp.json();
         if (!data.ok) throw new Error(data.error || "Ошибка запуска парсера");
-        showResult("sc", `✅ <b>Парсинг запущен в фоне!</b><br/>Архив с выгруженными файлами придёт вам в чат с ботом через 10–40 секунд (без обрыва связи).`);
+        showResult("sc", `✅ <b>Парсинг запущен в фоне!</b><br/>Архив с выгруженными файлами придёт вам в чат с ботом через 10–40 секунд.`);
       } catch (e) {
         showError("sc", e.message);
       } finally {
         setLoading("sc", false);
       }
     }
+
+    // Инициализация видимости поля названия пака при загрузке
+    document.getElementById("crop-title-block").style.display = "none";
   </script>
 </body>
 </html>
