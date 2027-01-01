@@ -224,8 +224,6 @@ def _compute_lottie_union_bbox(lottie_dict, alpha_threshold=8):
     op = float(lottie_dict.get("op") or 60.0)
     total_frames = max(1, int(round(op - ip)))
 
-    # Для крупных сцен (2000-3000 px) повышаем разрешение сканирования,
-    # чтобы тонкие линии и края объекта не терялись при даунскейле.
     max_dim = max(1, max(w, h))
     probe_size = 384 if max_dim >= 1200 else 256
     scale_probe = probe_size / float(max_dim)
@@ -268,7 +266,6 @@ def _compute_lottie_union_bbox(lottie_dict, alpha_threshold=8):
 
     inv_x = w / float(pw)
     inv_y = h / float(ph)
-    # Увеличиваем защитный отступ с учётом шага одного пикселя probe-буфера
     pad_x = max(6, int(math.ceil(inv_x * 2.5)))
     pad_y = max(6, int(math.ceil(inv_y * 2.5)))
     x0 = max(0, int(math.floor(min_x * inv_x)) - pad_x)
@@ -327,7 +324,6 @@ def _transform_lottie_to_512(lottie_dict):
 
     _sanitize_lottie_for_telegram(lottie_dict)
 
-    # Сначала нормализуем 3D-слои, чтобы рендер границ и итоговый рендер совпадали 1-в-1
     layers = lottie_dict.get("layers", [])
     for ly in layers:
         if isinstance(ly, dict) and ly.get("ddd") == 1:
@@ -347,10 +343,6 @@ def _transform_lottie_to_512(lottie_dict):
     cx = (x0 + x1) / 2.0
     cy = (y0 + y1) / 2.0
 
-    # В After Effects / Lottie у Null-слоя (ty=3) и некоторых версий rlottie
-    # якорная точка "a" у Null может игнорироваться, если у него нулевой размер!
-    # Поэтому у CropRoot512 ставим a = [0, 0, 0], а смещение задаём напрямую через p:
-    # point' = (point - center) * scale + 256  =>  p = [256 - cx * scale, 256 - cy * scale, 0]
     tx = 256.0 - cx * scale_factor
     ty = 256.0 - cy * scale_factor
 
@@ -359,7 +351,6 @@ def _transform_lottie_to_512(lottie_dict):
     while root_ind in used_inds:
         root_ind += 1
 
-    # Проверяем цепочки родителей на циклы и на наличие валидного предка
     parent_map = {}
     for ly in layers:
         if isinstance(ly, dict) and "ind" in ly:
@@ -495,6 +486,7 @@ def _process_video_to_webm(file_bytes, ext=".webm"):
             probe_cmd.extend(["-c:v", "libvpx-vp9"])
         probe_cmd.extend([
             "-i", in_path,
+            "-t", str(MAX_DURATION_SEC),
             "-vf", "fps=30,scale=512:512:force_original_aspect_ratio=decrease,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000",
             "-f", "rawvideo",
             "-pix_fmt", "rgba",
@@ -513,9 +505,11 @@ def _process_video_to_webm(file_bytes, ext=".webm"):
             all_frames.append(Image.frombuffer("RGBA", (512, 512), chunk, "raw", "RGBA", 0, 1).copy())
         del raw_data
 
+        actual_dur = max(0.1, len(all_frames) / 30.0)
         if len(all_frames) > 88:
             indices = np.linspace(0, len(all_frames) - 1, 88).astype(int)
             all_frames = [all_frames[i] for i in indices]
+        target_fps = max(5, min(30, int(round(len(all_frames) / actual_dur))))
 
         min_x, min_y = 512, 512
         max_x, max_y = -1, -1
@@ -550,7 +544,7 @@ def _process_video_to_webm(file_bytes, ext=".webm"):
             fitted_frames.append(canvas)
 
         del all_frames
-        webm_bytes = _encode_frames_to_webm_under_64k(fitted_frames, fps=30)
+        webm_bytes = _encode_frames_to_webm_under_64k(fitted_frames, fps=target_fps)
         del fitted_frames
         gc.collect()
         return webm_bytes
@@ -567,32 +561,46 @@ def _process_gif_or_webp_anim(file_bytes):
     durations = []
     for i in range(n_frames):
         im.seek(i)
-        durations.append(max(20, int(im.info.get("duration", 40))))
+        raw_d = int(im.info.get("duration", 0) or 0)
+        durations.append(raw_d if raw_d >= 20 else 100)
 
     total_sec = sum(durations) / 1000.0
     out_sec = min(MAX_DURATION_SEC, max(0.1, total_sec))
-    max_out_frames = max(2, min(88, int(round(out_sec * 30))))
 
-    if n_frames > max_out_frames:
-        indices = np.linspace(0, n_frames - 1, max_out_frames).astype(int)
-    else:
-        indices = list(range(n_frames))
+    # Точная временная сетка по реальным задержкам кадров, чтобы скорость совпадала 1-в-1 с исходной GIF
+    target_fps = 30
+    out_frame_count = max(2, min(88, int(round(out_sec * target_fps))))
+
+    cum_times = []
+    acc = 0.0
+    for d in durations:
+        acc += d / 1000.0
+        cum_times.append(acc)
 
     raw_frames = []
     min_x, min_y = 10**9, 10**9
     max_x, max_y = -1, -1
 
-    for idx in indices:
-        im.seek(int(idx))
-        rgba = im.convert("RGBA").copy()
-        arr = np.asarray(rgba, dtype=np.uint8)
-        ys, xs = np.where(arr[:, :, 3] > 10)
-        if len(xs) > 0:
-            min_x = min(min_x, int(xs.min()))
-            max_x = max(max_x, int(xs.max()))
-            min_y = min(min_y, int(ys.min()))
-            max_y = max(max_y, int(ys.max()))
-        raw_frames.append(rgba)
+    # Кэшируем декодированные кадры исходника, чтобы не декодировать повторно
+    decoded_cache = {}
+    for k in range(out_frame_count):
+        t_pos = (k / float(out_frame_count)) * total_sec
+        src_idx = 0
+        while src_idx < n_frames - 1 and cum_times[src_idx] <= t_pos:
+            src_idx += 1
+
+        if src_idx not in decoded_cache:
+            im.seek(src_idx)
+            rgba = im.convert("RGBA").copy()
+            arr = np.asarray(rgba, dtype=np.uint8)
+            ys, xs = np.where(arr[:, :, 3] > 10)
+            if len(xs) > 0:
+                min_x = min(min_x, int(xs.min()))
+                max_x = max(max_x, int(xs.max()))
+                min_y = min(min_y, int(ys.min()))
+                max_y = max(max_y, int(ys.max()))
+            decoded_cache[src_idx] = rgba
+        raw_frames.append(decoded_cache[src_idx])
 
     w, h = raw_frames[0].size
     if max_x < min_x or max_y < min_y:
@@ -610,16 +618,22 @@ def _process_gif_or_webp_anim(file_bytes):
     ox, oy = (512 - nw) // 2, (512 - nh) // 2
 
     fitted = []
+    cropped_cache = {}
     for rgba in raw_frames:
-        cropped = rgba.crop((x0, y0, x1, y1)).resize((nw, nh), Image.Resampling.BILINEAR)
-        canvas = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
-        canvas.paste(cropped, (ox, oy), cropped)
-        fitted.append(canvas)
+        cid = id(rgba)
+        if cid not in cropped_cache:
+            cropped = rgba.crop((x0, y0, x1, y1)).resize((nw, nh), Image.Resampling.BILINEAR)
+            canvas = Image.new("RGBA", (512, 512), (0, 0, 0, 0))
+            canvas.paste(cropped, (ox, oy), cropped)
+            cropped_cache[cid] = canvas
+        fitted.append(cropped_cache[cid])
 
     del raw_frames
+    del decoded_cache
+    del cropped_cache
     gc.collect()
 
-    webm_bytes = _encode_frames_to_webm_under_64k(fitted, fps=30)
+    webm_bytes = _encode_frames_to_webm_under_64k(fitted, fps=target_fps)
     del fitted
     gc.collect()
     return ".webm", webm_bytes
@@ -630,7 +644,7 @@ def crop_media_to_512(file_bytes, orig_name="item.png"):
     stem = os.path.splitext(os.path.basename(orig_name))[0] or "sticker"
 
     try:
-        if ext == ".tgs" or file_bytes[:2] == b"\x1f\x8b":
+        if ext == ".tgs" or file_bytes[:2] == b"":
             raw_json = gzip.decompress(file_bytes).decode("utf-8")
             lottie_dict = json.loads(raw_json)
             tgs_bytes = _transform_lottie_to_512(lottie_dict)
