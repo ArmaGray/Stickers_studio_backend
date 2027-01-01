@@ -84,7 +84,6 @@ dp = Dispatcher()
 router = Router()
 dp.include_router(router)
 
-
 async def get_bot_username() -> str:
     global BOT_USERNAME_CACHE
     if BOT_USERNAME_CACHE:
@@ -92,7 +91,6 @@ async def get_bot_username() -> str:
     me = await bot.get_me()
     BOT_USERNAME_CACHE = me.username
     return BOT_USERNAME_CACHE
-
 
 async def safe_tg_call(coro_factory, max_retries: int = 5):
     for attempt in range(max_retries):
@@ -105,14 +103,12 @@ async def safe_tg_call(coro_factory, max_retries: int = 5):
                 raise
             await asyncio.sleep(1.5 * (attempt + 1))
 
-
 def check_user_allowed(uid_raw) -> Optional[int]:
     try:
         uid = int(str(uid_raw).strip())
         return uid if uid in ALLOWED_USERS else None
     except Exception:
         return None
-
 
 def crop_media_with_svg_support(file_bytes: bytes, orig_name: str) -> Tuple[str, bytes, str]:
     ext = os.path.splitext(orig_name)[1].lower()
@@ -122,7 +118,6 @@ def crop_media_with_svg_support(file_bytes: bytes, orig_name: str) -> Tuple[str,
         png_rendered = resvg_py.svg_to_bytes(svg_string=svg_str, width=512, height=512)
         return crop_media_to_512(png_rendered, f"{stem}.png")
     return crop_media_to_512(file_bytes, orig_name)
-
 
 def trim_and_fit_512_sheet(rgba_array: np.ndarray, enforce_limit_512kb: bool = False) -> Optional[bytes]:
     if rgba_array.size == 0 or rgba_array.shape[2] < 4:
@@ -154,7 +149,6 @@ def trim_and_fit_512_sheet(rgba_array: np.ndarray, enforce_limit_512kb: bool = F
         if ok9:
             data = enc9.tobytes()
     return data
-
 
 def slice_sheet_sync(raw_bytes: bytes, cols: int, rows: int, enforce_512kb: bool = False) -> List[bytes]:
     target_count = cols * rows
@@ -204,7 +198,6 @@ def slice_sheet_sync(raw_bytes: bytes, cols: int, rows: int, enforce_512kb: bool
                     results.append(out)
     return results
 
-
 async def create_telegram_packs(
     uid: int,
     items: List[Tuple[str, bytes, str]],
@@ -250,7 +243,6 @@ async def create_telegram_packs(
         created.append({"title": cur_title, "url": f"{link_base}{cur_name}", "count": cur_count})
     return created
 
-
 @web.middleware
 async def cors_middleware(request: web.Request, handler):
     if request.method == "OPTIONS":
@@ -269,10 +261,13 @@ async def cors_middleware(request: web.Request, handler):
     resp.headers["Access-Control-Allow-Headers"] = "Content-Type, X-User-Id"
     return resp
 
-
 async def api_health(request: web.Request):
     return web.json_response({"ok": True, "status": "online"})
 
+async def serve_miniapp(request: web.Request):
+    if os.path.exists("index.html"):
+        return web.FileResponse("index.html")
+    return web.json_response({"ok": True, "status": "online"})
 
 async def api_crop(request: web.Request):
     reader = await request.multipart()
@@ -330,8 +325,7 @@ async def api_crop(request: web.Request):
                 with zipfile.ZipFile(io.BytesIO(file_bytes), "r") as zf:
                     entries = sorted([
                         n for n in zf.namelist()
-                        if not n.endswith("/")
-                        and "__MACOSX" not in n
+                        if not n.endswith("/") and "__MACOSX" not in n
                         and not os.path.basename(n).startswith(".")
                         and n.lower().endswith(SUPPORTED_CROP_EXTS)
                     ])
@@ -373,7 +367,6 @@ async def api_crop(request: web.Request):
             headers={"Content-Disposition": 'attachment; filename="cropped_512.zip"', "Content-Type": "application/zip"},
         )
 
-
 async def api_vectorize(request: web.Request):
     reader = await request.multipart()
     uid = None
@@ -406,7 +399,7 @@ async def api_vectorize(request: web.Request):
         low = file_name.lower()
 
         def _work():
-            if low.endswith(".tgs") or file_bytes[:2] == b"":
+            if low.endswith(".tgs") or file_bytes[:2] == b"\x1f\x8b":
                 obj = json.loads(gzip.decompress(file_bytes).decode("utf-8"))
                 return generate_tgs(("lottie", obj), effect_id)
             if low.endswith(".json") or file_bytes.lstrip()[:1] == b"{":
@@ -432,7 +425,6 @@ async def api_vectorize(request: web.Request):
             "file_base64": base64.b64encode(tgs_bytes).decode("ascii"),
             "filename": "sticker.tgs",
         })
-
 
 async def api_pixel(request: web.Request):
     reader = await request.multipart()
@@ -496,7 +488,6 @@ async def api_pixel(request: web.Request):
             "file_base64": base64.b64encode(tgs_bytes).decode("ascii"),
             "filename": "pixel.tgs",
         })
-
 
 async def api_slice(request: web.Request):
     reader = await request.multipart()
@@ -569,7 +560,6 @@ async def api_slice(request: web.Request):
             body=zip_buf.getvalue(),
             headers={"Content-Disposition": 'attachment; filename="sliced_512.zip"', "Content-Type": "application/zip"},
         )
-
 
 async def api_scrape(request: web.Request):
     data = await request.json()
@@ -659,7 +649,6 @@ async def api_scrape(request: web.Request):
         headers={"Content-Disposition": f'attachment; filename="{domain}_media.zip"', "Content-Type": "application/zip"},
     )
 
-
 @router.message(CommandStart())
 async def cmd_start(message: Message):
     if message.from_user.id not in ALLOWED_USERS:
@@ -670,10 +659,9 @@ async def cmd_start(message: Message):
         parse_mode="HTML",
     )
 
-
 async def main():
     app = web.Application(middlewares=[cors_middleware], client_max_size=150 * 1024 * 1024)
-    app.router.add_get("/", api_health)
+    app.router.add_get("/", serve_miniapp)
     app.router.add_get("/health", api_health)
     app.router.add_post("/api/crop", api_crop)
     app.router.add_post("/api/vectorize", api_vectorize)
@@ -698,16 +686,16 @@ async def main():
 
     if bot and RENDER_EXTERNAL_URL:
         await bot.set_webhook(f"{RENDER_EXTERNAL_URL}/webhook/{BOT_TOKEN.split(':')[0]}", drop_pending_updates=True)
-        if MINIAPP_URL:
+        miniapp_target = MINIAPP_URL or RENDER_EXTERNAL_URL
+        if miniapp_target:
             try:
                 await bot.set_chat_menu_button(
-                    menu_button=MenuButtonWebApp(text="Открыть Студию", web_app=WebAppInfo(url=MINIAPP_URL))
+                    menu_button=MenuButtonWebApp(text="Открыть Студию", web_app=WebAppInfo(url=miniapp_target))
                 )
             except Exception as e:
                 logger.warning(f"Menu button warning: {e}")
 
     await asyncio.Event().wait()
-
 
 if __name__ == "__main__":
     asyncio.run(main())

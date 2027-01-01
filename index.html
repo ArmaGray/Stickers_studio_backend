@@ -1,0 +1,1291 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Sticker Studio Pro</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      --bg-dark: #060711;
+      --cyan: #00FBFF;
+      --violet: #7F00FF;
+      --glass-bg: rgba(255, 255, 255, 0.08);
+      --glass-bg-strong: rgba(14, 17, 36, 0.85);
+      --glass-border: rgba(255, 255, 255, 0.18);
+      --text-main: #FFFFFF;
+      --text-dim: rgba(255, 255, 255, 0.68);
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif;
+    }
+
+    body {
+      margin: 0;
+      padding: 0;
+      background-color: var(--bg-dark);
+      color: var(--text-main);
+      min-height: 100vh;
+      overflow-x: hidden;
+      padding-bottom: 96px;
+    }
+
+    .ambient-bg {
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      overflow: hidden;
+      background: radial-gradient(circle at 15% 10%, rgba(0, 251, 255, 0.22), transparent 45%),
+                  radial-gradient(circle at 85% 85%, rgba(127, 0, 255, 0.28), transparent 50%),
+                  linear-gradient(180deg, #060711 0%, #090b1c 100%);
+    }
+
+    .orb-top {
+      position: fixed;
+      top: -90px;
+      left: -60px;
+      width: 260px;
+      height: 260px;
+      border-radius: 50%;
+      background: linear-gradient(180deg, #00FBFF 0%, #7F00FF 100%);
+      filter: blur(75px);
+      opacity: 0.35;
+      z-index: -1;
+      pointer-events: none;
+    }
+
+    .orb-bottom {
+      position: fixed;
+      bottom: 40px;
+      right: -70px;
+      width: 280px;
+      height: 280px;
+      border-radius: 50%;
+      background: linear-gradient(180deg, #00FBFF 0%, #7F00FF 100%);
+      filter: blur(85px);
+      opacity: 0.32;
+      z-index: -1;
+      pointer-events: none;
+    }
+
+    .container {
+      max-width: 520px;
+      margin: 0 auto;
+      padding: 14px 16px;
+    }
+
+    .glass {
+      background: var(--glass-bg);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid var(--glass-border);
+      box-shadow: 0 8px 32px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+      border-radius: 20px;
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .brand-logo {
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #00FBFF 0%, #7F00FF 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 19px;
+      box-shadow: 0 0 18px rgba(0, 251, 255, 0.35);
+    }
+
+    .brand-title {
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: 0.2px;
+    }
+
+    .brand-sub {
+      font-size: 11px;
+      color: var(--text-dim);
+      margin-top: 1px;
+    }
+
+    .header-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .status-pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 10px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      cursor: pointer;
+    }
+
+    .gear-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      cursor: pointer;
+      transition: transform 0.15s ease;
+    }
+
+    .gear-btn:active {
+      transform: scale(0.92);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #fbbf24;
+      box-shadow: 0 0 8px #fbbf24;
+    }
+    .dot.online {
+      background: #00FBFF;
+      box-shadow: 0 0 10px #00FBFF;
+    }
+    .dot.offline {
+      background: #f43f5e;
+      box-shadow: 0 0 8px #f43f5e;
+    }
+
+    .card {
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+
+    .section-title {
+      font-size: 15px;
+      font-weight: 700;
+      margin: 0 0 4px 0;
+      background: linear-gradient(90deg, #FFFFFF 0%, #99F6FF 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .section-desc {
+      font-size: 12px;
+      color: var(--text-dim);
+      margin: 0 0 14px 0;
+      line-height: 1.4;
+    }
+
+    .dropzone {
+      position: relative;
+      border: 1.5px dashed rgba(0, 251, 255, 0.45);
+      background: rgba(0, 251, 255, 0.04);
+      border-radius: 16px;
+      padding: 20px 14px;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      margin-bottom: 12px;
+    }
+
+    .dropzone:active {
+      transform: scale(0.98);
+      border-color: var(--cyan);
+      background: rgba(127, 0, 255, 0.12);
+    }
+
+    .dropzone input[type="file"] {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      cursor: pointer;
+      width: 100%;
+      height: 100%;
+    }
+
+    .dropzone-icon {
+      font-size: 26px;
+      margin-bottom: 6px;
+    }
+
+    .dropzone-text {
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .dropzone-hint {
+      font-size: 11px;
+      color: var(--text-dim);
+      margin-top: 4px;
+    }
+
+    .file-badge {
+      display: none;
+      margin-top: 8px;
+      padding: 6px 10px;
+      border-radius: 10px;
+      background: rgba(127, 0, 255, 0.25);
+      border: 1px solid rgba(0, 251, 255, 0.35);
+      font-size: 12px;
+      color: #E0F2FE;
+      word-break: break-all;
+    }
+
+    label.field-label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-dim);
+      margin: 10px 0 6px 0;
+    }
+
+    input[type="text"],
+    input[type="number"],
+    input[type="url"],
+    select {
+      width: 100%;
+      padding: 11px 13px;
+      border-radius: 13px;
+      border: 1px solid var(--glass-border);
+      background: rgba(8, 10, 24, 0.65);
+      color: #FFFFFF;
+      font-size: 13px;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+
+    input:focus, select:focus {
+      border-color: var(--cyan);
+      box-shadow: 0 0 0 2px rgba(0, 251, 255, 0.15);
+    }
+
+    .pill-group {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(95px, 1fr));
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .glass-pill {
+      padding: 10px 8px;
+      border-radius: 13px;
+      border: 1px solid var(--glass-border);
+      background: rgba(255, 255, 255, 0.06);
+      backdrop-filter: blur(12px);
+      color: var(--text-dim);
+      font-size: 12px;
+      font-weight: 600;
+      text-align: center;
+      cursor: pointer;
+      transition: all 0.18s ease;
+      user-select: none;
+    }
+
+    .glass-pill:active {
+      transform: scale(0.95);
+    }
+
+    .glass-pill.active {
+      color: #FFFFFF;
+      background: linear-gradient(135deg, rgba(0, 251, 255, 0.26) 0%, rgba(127, 0, 255, 0.34) 100%);
+      border-color: var(--cyan);
+      box-shadow: 0 0 16px rgba(0, 251, 255, 0.22);
+    }
+
+    .btn-primary {
+      width: 100%;
+      padding: 14px 16px;
+      margin-top: 10px;
+      border: 1px solid rgba(255, 255, 255, 0.28);
+      border-radius: 15px;
+      background: linear-gradient(135deg, #00FBFF 0%, #7F00FF 100%);
+      color: #FFFFFF;
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+      cursor: pointer;
+      box-shadow: 0 6px 24px rgba(127, 0, 255, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.4);
+      transition: transform 0.15s ease, opacity 0.2s ease;
+    }
+
+    .btn-primary:active {
+      transform: scale(0.96);
+    }
+
+    .btn-primary:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 9px 11px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      font-size: 12px;
+      margin-bottom: 8px;
+      cursor: pointer;
+    }
+
+    .check-row input[type="checkbox"] {
+      accent-color: #00FBFF;
+      width: 16px;
+      height: 16px;
+    }
+
+    .loader-box {
+      display: none;
+      margin-top: 12px;
+      padding: 12px;
+      border-radius: 14px;
+      background: rgba(0, 251, 255, 0.08);
+      border: 1px solid rgba(0, 251, 255, 0.3);
+      text-align: center;
+      font-size: 12px;
+    }
+
+    .progress-track {
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.1);
+      overflow: hidden;
+      margin-top: 8px;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 45%;
+      background: linear-gradient(90deg, #00FBFF 0%, #7F00FF 100%);
+      border-radius: 999px;
+      animation: indeterminate 1.4s infinite ease-in-out;
+    }
+
+    @keyframes indeterminate {
+      0% { transform: translateX(-110%); width: 45%; }
+      50% { transform: translateX(60%); width: 65%; }
+      100% { transform: translateX(230%); width: 45%; }
+    }
+
+    .result-box {
+      display: none;
+      margin-top: 12px;
+      padding: 14px;
+      border-radius: 16px;
+      background: linear-gradient(135deg, rgba(0, 251, 255, 0.14) 0%, rgba(127, 0, 255, 0.18) 100%);
+      border: 1px solid rgba(0, 251, 255, 0.45);
+      font-size: 13px;
+    }
+
+    .result-link {
+      display: block;
+      margin-top: 8px;
+      padding: 10px 12px;
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.12);
+      color: #00FBFF;
+      font-weight: 700;
+      text-decoration: none;
+      text-align: center;
+      border: 1px solid rgba(0, 251, 255, 0.35);
+    }
+
+    .error-box {
+      display: none;
+      margin-top: 12px;
+      padding: 12px;
+      border-radius: 14px;
+      background: rgba(244, 63, 94, 0.16);
+      border: 1px solid rgba(244, 63, 94, 0.45);
+      color: #fecdd3;
+      font-size: 12px;
+    }
+
+    .tabbar {
+      position: fixed;
+      bottom: 12px;
+      left: 12px;
+      right: 12px;
+      max-width: 496px;
+      margin: 0 auto;
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      padding: 6px;
+      border-radius: 22px;
+      background: rgba(11, 14, 30, 0.78);
+      backdrop-filter: blur(24px);
+      -webkit-backdrop-filter: blur(24px);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+      z-index: 50;
+    }
+
+    .tab-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 8px 4px;
+      border-radius: 16px;
+      color: var(--text-dim);
+      font-size: 10px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+      border: 1px solid transparent;
+    }
+
+    .tab-btn .tab-ico {
+      font-size: 17px;
+      margin-bottom: 2px;
+    }
+
+    .tab-btn.active {
+      color: #FFFFFF;
+      background: linear-gradient(135deg, rgba(0, 251, 255, 0.24) 0%, rgba(127, 0, 255, 0.34) 100%);
+      border-color: rgba(0, 251, 255, 0.5);
+      box-shadow: 0 0 16px rgba(127, 0, 255, 0.35);
+    }
+
+    .tab-pane {
+      display: none;
+    }
+    .tab-pane.active {
+      display: block;
+    }
+
+    .platform-badge {
+      display: inline-block;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 700;
+      background: linear-gradient(135deg, #00FBFF 0%, #7F00FF 100%);
+      color: #fff;
+      margin-bottom: 8px;
+    }
+
+    /* Модальное окно настроек сервера */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(3, 5, 14, 0.78);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      z-index: 100;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+
+    .modal-card {
+      width: 100%;
+      max-width: 420px;
+      padding: 20px;
+      background: var(--glass-bg-strong);
+      border: 1px solid rgba(0, 251, 255, 0.35);
+      border-radius: 22px;
+      box-shadow: 0 16px 48px rgba(0, 0, 0, 0.65);
+    }
+
+    .modal-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+
+    .close-btn {
+      background: rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      color: #fff;
+      width: 30px;
+      height: 30px;
+      border-radius: 10px;
+      cursor: pointer;
+      font-size: 14px;
+    }
+
+    .setup-banner {
+      display: none;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+      border-radius: 16px;
+      background: linear-gradient(135deg, rgba(0, 251, 255, 0.16) 0%, rgba(127, 0, 255, 0.22) 100%);
+      border: 1px solid rgba(0, 251, 255, 0.45);
+      font-size: 12px;
+      line-height: 1.45;
+      cursor: pointer;
+    }
+
+    #access-denied {
+      display: none;
+      text-align: center;
+      padding: 40px 20px;
+      margin-top: 60px;
+    }
+  </style>
+</head>
+<body>
+  <div class="ambient-bg"></div>
+  <div class="orb-top"></div>
+  <div class="orb-bottom"></div>
+
+  <div class="container">
+    <!-- Экран блокировки по ID -->
+    <div id="access-denied" class="glass">
+      <div style="font-size: 42px; margin-bottom: 10px;">🔒</div>
+      <h2 style="margin: 0 0 8px 0;">Доступ ограничен</h2>
+      <p style="font-size: 13px; color: var(--text-dim); margin: 0;">
+        Эта студия работает только для авторизованных пользователей.<br />
+        Ваш ID: <span id="denied-uid" style="color: #00FBFF; font-weight: 700;">—</span>
+      </p>
+    </div>
+
+    <!-- Основной интерфейс -->
+    <div id="main-app">
+      <div class="header glass">
+        <div class="brand">
+          <div class="brand-logo">✨</div>
+          <div>
+            <div class="brand-title">Sticker Studio Pro</div>
+            <div class="brand-sub" id="user-label">Telegram Mini App</div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <div class="status-pill" onclick="wakeServer()" title="Нажмите, чтобы проверить или разбудить сервер">
+            <span class="dot" id="srv-dot"></span>
+            <span id="srv-text">Сервер</span>
+          </div>
+          <button class="gear-btn" onclick="openSettings()" title="Настройки URL сервера">⚙️</button>
+        </div>
+      </div>
+
+      <!-- Подсказка, если URL Render ещё не задан -->
+      <div id="setup-banner" class="setup-banner" onclick="openSettings()">
+        ⚙️ <b>Укажите адрес сервера Render:</b> нажмите сюда или на шестерёнку сверху и вставьте ссылку на ваш сервис (вида <code>https://...onrender.com</code>).
+      </div>
+
+      <!-- ВКЛАДКА 1: КРОП 512 -->
+      <div id="pane-crop" class="tab-pane active">
+        <div class="card glass">
+          <h3 class="section-title">Кроп 512×512 & Сборка паков</h3>
+          <p class="section-desc">Подгонка картинок, SVG, TGS, JSON, GIF/WEBM/MP4, ZIP-архивов или готовых наборов Telegram.</p>
+
+          <div class="dropzone">
+            <input type="file" id="crop-file" onchange="showFileName('crop-file', 'crop-fname')" />
+            <div class="dropzone-icon">📦</div>
+            <div class="dropzone-text">Выберите файл или .ZIP архив</div>
+            <div class="dropzone-hint">PNG, SVG, WEBP, TGS, JSON, GIF, MP4, ZIP</div>
+            <div class="file-badge" id="crop-fname"></div>
+          </div>
+
+          <label class="field-label">Или вставьте ссылку на стикерпак / эмодзипак TG</label>
+          <input type="text" id="crop-url" placeholder="https://t.me/addstickers/..." />
+
+          <label class="field-label">Что сделать с результатом?</label>
+          <div class="pill-group" id="crop-actions">
+            <div class="glass-pill active" data-val="zip" onclick="selectPill('crop-actions', this)">📥 Скачать ZIP</div>
+            <div class="glass-pill" data-val="sticker" onclick="selectPill('crop-actions', this)">🎨 Стикерпак</div>
+            <div class="glass-pill" data-val="emoji" onclick="selectPill('crop-actions', this)">😀 Эмодзи-пак</div>
+          </div>
+
+          <label class="field-label">Название набора (для Telegram)</label>
+          <input type="text" id="crop-title" placeholder="Мой набор 512" />
+
+          <button class="btn-primary" onclick="runCrop()">Запустить обработку</button>
+          <div class="loader-box" id="crop-loader">⏳ Обрабатываем файлы... Если сервер спал, подождите 30–50 сек.<div class="progress-track"><div class="progress-fill"></div></div></div>
+          <div class="error-box" id="crop-err"></div>
+          <div class="result-box" id="crop-res"></div>
+        </div>
+      </div>
+
+      <!-- ВКЛАДКА 2: ВЕКТОР .TGS -->
+      <div id="pane-vector" class="tab-pane">
+        <div class="card glass">
+          <h3 class="section-title">Вектор .TGS & Анимации</h3>
+          <p class="section-desc">Конвертация PNG, SVG, GIF, MP4 или JSON в векторный стикер Telegram до 64 КБ.</p>
+
+          <div class="dropzone">
+            <input type="file" id="vec-file" onchange="showFileName('vec-file', 'vec-fname')" />
+            <div class="dropzone-icon">⚡</div>
+            <div class="dropzone-text">Загрузите картинку, SVG, GIF или JSON</div>
+            <div class="dropzone-hint">Автоматическая векторизация и сжатие &lt; 64 КБ</div>
+            <div class="file-badge" id="vec-fname"></div>
+          </div>
+
+          <label class="field-label">Эффект анимации</label>
+          <select id="vec-effect">
+            <option value="none">✨ Без анимации (чистый вектор)</option>
+            <optgroup label="📦 Обычные эффекты">
+              <option value="pulse">💓 Пульс (Pulse)</option>
+              <option value="bounce">🏀 Прыжок (Bounce)</option>
+              <option value="float">🎈 Парение (Float)</option>
+              <option value="spin">🌀 Вращение (Spin)</option>
+              <option value="wobble">🍮 Желе (Wobble)</option>
+              <option value="pendulum">🕰 Маятник (Pendulum)</option>
+              <option value="shake">📳 Тряска (Shake)</option>
+              <option value="heartbeat">❤️ Сердцебиение (Heartbeat)</option>
+              <option value="swing">🎐 Качели (Swing)</option>
+              <option value="tada">🎉 Та-да! (Tada)</option>
+              <option value="glitch">👾 Глитч (Glitch)</option>
+              <option value="zoom_in">🔍 Наезд (Zoom In)</option>
+              <option value="flip_x">🔄 Переворот (Flip)</option>
+              <option value="rubber">🫧 Резинка (Rubber Band)</option>
+            </optgroup>
+            <optgroup label="😊 Эмоции">
+              <option value="emo_joy">😄 Радость (Joy)</option>
+              <option value="emo_anger">😡 Злость (Anger)</option>
+              <option value="emo_sad">😢 Грусть (Sadness)</option>
+              <option value="emo_fear">😱 Страх (Fear)</option>
+              <option value="emo_panic">🤯 Паника (Panic)</option>
+              <option value="emo_love">😍 Влюблённость (Love)</option>
+              <option value="emo_wow">🤩 Восторг (Wow)</option>
+              <option value="emo_sleep">😴 Сонливость (Sleepy)</option>
+            </optgroup>
+          </select>
+
+          <label class="check-row" style="margin-top: 10px;">
+            <input type="checkbox" id="vec-send-chat" checked />
+            <span>Отправить готовый .TGS стикером мне в чат бота</span>
+          </label>
+
+          <button class="btn-primary" onclick="runVectorize()">Сгенерировать .TGS</button>
+          <div class="loader-box" id="vec-loader">⏳ Векторизуем и сжимаем в .TGS...<div class="progress-track"><div class="progress-fill"></div></div></div>
+          <div class="error-box" id="vec-err"></div>
+          <div class="result-box" id="vec-res"></div>
+        </div>
+      </div>
+
+      <!-- ВКЛАДКА 3: ПИКСЕЛЬ & НАРЕЗКА -->
+      <div id="pane-pixel" class="tab-pane">
+        <div class="card glass">
+          <div class="pill-group" id="submode-switch">
+            <div class="glass-pill active" data-val="pixel" onclick="switchSubMode('pixel', this)">👾 Пиксель-арт .TGS</div>
+            <div class="glass-pill" data-val="slice" onclick="switchSubMode('slice', this)">✂️ Нарезка листов</div>
+          </div>
+
+          <!-- Подраздел А: Пиксель-арт -->
+          <div id="sub-pixel">
+            <h3 class="section-title">Пиксель-арт конвертер (.TGS)</h3>
+            <p class="section-desc">Превращает любое фото, SVG, GIF или стикер в чёткую пиксельную анимацию.</p>
+
+            <div class="dropzone">
+              <input type="file" id="px-file" onchange="showFileName('px-file', 'px-fname')" />
+              <div class="dropzone-icon">🕹️</div>
+              <div class="dropzone-text">Выберите медиафайл</div>
+              <div class="dropzone-hint">PNG, SVG, GIF, MP4, TGS, WEBP</div>
+              <div class="file-badge" id="px-fname"></div>
+            </div>
+
+            <div class="row-2">
+              <div>
+                <label class="field-label">Сетка пикселей</label>
+                <select id="px-grid">
+                  <option value="16">16 × 16 (Крупно)</option>
+                  <option value="24" selected>24 × 24 (Оптимально)</option>
+                  <option value="32">32 × 32 (Детально)</option>
+                  <option value="48">48 × 48 (HD Пиксель)</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label">Палитра</label>
+                <select id="px-palette">
+                  <option value="orig" selected>Оригинал</option>
+                  <option value="gb">GameBoy</option>
+                  <option value="pico8">PICO-8</option>
+                  <option value="nes">NES Retro</option>
+                  <option value="retro_red">Retro Red</option>
+                  <option value="sepia">Sepia</option>
+                  <option value="1bit">1-Bit Ч/Б</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="row-2" style="margin-top: 10px;">
+              <label class="check-row">
+                <input type="checkbox" id="px-dither" />
+                <span>Дизеринг</span>
+              </label>
+              <label class="check-row">
+                <input type="checkbox" id="px-outline" />
+                <span>Контур 1px</span>
+              </label>
+            </div>
+
+            <label class="check-row">
+              <input type="checkbox" id="px-send-chat" checked />
+              <span>Прислать стикером в чат Telegram</span>
+            </label>
+
+            <button class="btn-primary" onclick="runPixel()">Создать пиксель-стикер</button>
+            <div class="loader-box" id="px-loader">⏳ Рендерим пиксель-арт .TGS...<div class="progress-track"><div class="progress-fill"></div></div></div>
+            <div class="error-box" id="px-err"></div>
+            <div class="result-box" id="px-res"></div>
+          </div>
+
+          <!-- Подраздел Б: Нарезка листов -->
+          <div id="sub-slice" style="display: none;">
+            <h3 class="section-title">Умная нарезка стикер-листов</h3>
+            <p class="section-desc">Автопоиск объектов по прозрачному фону или нарезка по сетке в 512×512.</p>
+
+            <div class="dropzone">
+              <input type="file" id="sl-file" onchange="showFileName('sl-file', 'sl-fname')" />
+              <div class="dropzone-icon">✂️</div>
+              <div class="dropzone-text">Загрузите PNG-лист или .ZIP листов</div>
+              <div class="dropzone-hint">Прозрачный фон PNG или архив с листами</div>
+              <div class="file-badge" id="sl-fname"></div>
+            </div>
+
+            <div class="row-2">
+              <div>
+                <label class="field-label">Столбцы (по горизонтали)</label>
+                <input type="number" id="sl-cols" value="3" min="1" max="20" />
+              </div>
+              <div>
+                <label class="field-label">Строки (по вертикали)</label>
+                <input type="number" id="sl-rows" value="2" min="1" max="20" />
+              </div>
+            </div>
+
+            <label class="field-label">Формат вывода</label>
+            <div class="pill-group" id="sl-actions">
+              <div class="glass-pill active" data-val="zip" onclick="selectPill('sl-actions', this)">📥 Скачать ZIP</div>
+              <div class="glass-pill" data-val="emoji" onclick="selectPill('sl-actions', this)">😀 Собрать эмодзи-пак</div>
+            </div>
+
+            <label class="field-label">Название эмодзи-пака (если выбран пак)</label>
+            <input type="text" id="sl-title" placeholder="Мои эмодзи 512" />
+
+            <button class="btn-primary" onclick="runSlice()">Разрезать на стикеры</button>
+            <div class="loader-box" id="sl-loader">⏳ Нарезаем объекты 512×512...<div class="progress-track"><div class="progress-fill"></div></div></div>
+            <div class="error-box" id="sl-err"></div>
+            <div class="result-box" id="sl-res"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ВКЛАДКА 4: ПАРСЕР ПАКОВ И САЙТОВ -->
+      <div id="pane-scrape" class="tab-pane">
+        <div class="card glass">
+          <h3 class="section-title">Парсер паков и сайтов</h3>
+          <p class="section-desc">Выгрузка стикеров из VK, Telegram, LINE Store, KakaoTalk или с любых веб-страниц.</p>
+
+          <div id="scrape-badge" class="platform-badge">🌐 Вставьте ссылку</div>
+
+          <label class="field-label">Ссылка на набор или сайт</label>
+          <input type="text" id="sc-url" placeholder="https://vk.com/stickers/... или https://..." oninput="detectUrlBadge(this.value)" />
+
+          <label class="field-label">Режим подготовки файлов в архиве</label>
+          <div class="pill-group" id="sc-mode">
+            <div class="glass-pill active" data-val="raw" onclick="selectPill('sc-mode', this)">📁 Исходники</div>
+            <div class="glass-pill" data-val="sticker" onclick="selectPill('sc-mode', this)">🎨 Стикеры 512</div>
+            <div class="glass-pill" data-val="emoji" onclick="selectPill('sc-mode', this)">😀 Эмодзи 100</div>
+          </div>
+
+          <div id="sc-web-opts">
+            <label class="field-label">Типы файлов (для обычных сайтов)</label>
+            <div class="row-2">
+              <label class="check-row"><input type="checkbox" id="sc-img" checked /><span>Картинки / SVG</span></label>
+              <label class="check-row"><input type="checkbox" id="sc-anim" checked /><span>GIF / WEBM / MP4</span></label>
+            </div>
+            <label class="check-row"><input type="checkbox" id="sc-json" checked /><span>Lottie JSON / TGS</span></label>
+            <label class="check-row"><input type="checkbox" id="sc-browser" /><span>🌐 Браузерный движок JS (для SPA-сайтов)</span></label>
+          </div>
+
+          <button class="btn-primary" onclick="runScrape()">Скачать архив</button>
+          <div class="loader-box" id="sc-loader">⏳ Парсим и упаковываем в ZIP...<div class="progress-track"><div class="progress-fill"></div></div></div>
+          <div class="error-box" id="sc-err"></div>
+          <div class="result-box" id="sc-res"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно настроек сервера Render -->
+  <div class="modal-backdrop" id="settings-modal" onclick="if(event.target===this) closeSettings()">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 style="margin: 0; font-size: 16px;">⚙️ Подключение бэкенда</h3>
+        <button class="close-btn" onclick="closeSettings()">✕</button>
+      </div>
+      <p style="font-size: 12px; color: var(--text-dim); margin: 0 0 12px 0; line-height: 1.4;">
+        Вставьте публичный URL вашего сервиса с Render (без слэша в конце). Адрес сохранится в памяти браузера.
+      </p>
+      <label class="field-label">URL сервера (Render)</label>
+      <input type="url" id="api-url-input" placeholder="https://sticker-studio-backend.onrender.com" />
+      <button class="btn-primary" onclick="saveSettings()">Сохранить и разбудить сервер</button>
+    </div>
+  </div>
+
+  <!-- Нижняя панель навигации -->
+  <nav class="tabbar" id="bottom-nav">
+    <div class="tab-btn active" onclick="switchTab('crop', this)">
+      <span class="tab-ico">📐</span>
+      <span>Кроп 512</span>
+    </div>
+    <div class="tab-btn" onclick="switchTab('vector', this)">
+      <span class="tab-ico">⚡</span>
+      <span>Вектор TGS</span>
+    </div>
+    <div class="tab-btn" onclick="switchTab('pixel', this)">
+      <span class="tab-ico">👾</span>
+      <span>Пиксель/Резка</span>
+    </div>
+    <div class="tab-btn" onclick="switchTab('scrape', this)">
+      <span class="tab-ico">🌐</span>
+      <span>Парсер</span>
+    </div>
+  </nav>
+
+  <script>
+    const ALLOWED_IDS = [473133388, 6829293240];
+    const STORAGE_KEY = "sticker_studio_api_url";
+    let CURRENT_USER_ID = 473133388;
+
+    function getApiBase() {
+      const saved = (localStorage.getItem(STORAGE_KEY) || "").trim().replace(/\/+$/, "");
+      if (saved) return saved;
+      if (!window.location.hostname.endsWith("github.io") && window.location.origin.startsWith("http")) {
+        return window.location.origin;
+      }
+      return "";
+    }
+
+    function openSettings() {
+      document.getElementById("api-url-input").value = localStorage.getItem(STORAGE_KEY) || "";
+      document.getElementById("settings-modal").style.display = "flex";
+    }
+
+    function closeSettings() {
+      document.getElementById("settings-modal").style.display = "none";
+    }
+
+    function saveSettings() {
+      const val = document.getElementById("api-url-input").value.trim().replace(/\/+$/, "");
+      if (val) {
+        localStorage.setItem(STORAGE_KEY, val);
+        document.getElementById("setup-banner").style.display = "none";
+      } else {
+        localStorage.removeItem(STORAGE_KEY);
+      }
+      closeSettings();
+      wakeServer();
+    }
+
+    const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+      try {
+        tg.setHeaderColor("#060711");
+        tg.setBackgroundColor("#060711");
+      } catch (e) {}
+
+      const user = tg.initDataUnsafe && tg.initDataUnsafe.user;
+      if (user && user.id) {
+        CURRENT_USER_ID = Number(user.id);
+        document.getElementById("user-label").textContent = `${user.first_name || "User"} • ID ${CURRENT_USER_ID}`;
+        if (!ALLOWED_IDS.includes(CURRENT_USER_ID)) {
+          document.getElementById("main-app").style.display = "none";
+          document.getElementById("bottom-nav").style.display = "none";
+          document.getElementById("denied-uid").textContent = CURRENT_USER_ID;
+          document.getElementById("access-denied").style.display = "block";
+        }
+      }
+    }
+
+    async function wakeServer() {
+      const dot = document.getElementById("srv-dot");
+      const txt = document.getElementById("srv-text");
+      const base = getApiBase();
+      if (!base) {
+        dot.className = "dot offline";
+        txt.textContent = "Нет URL";
+        document.getElementById("setup-banner").style.display = "block";
+        return;
+      }
+      document.getElementById("setup-banner").style.display = "none";
+      dot.className = "dot";
+      txt.textContent = "Будим...";
+      try {
+        const res = await fetch(`${base}/health`);
+        const data = await res.json();
+        if (data && data.ok) {
+          dot.className = "dot online";
+          txt.textContent = "Онлайн";
+        } else {
+          dot.className = "dot offline";
+          txt.textContent = "Ошибка";
+        }
+      } catch (e) {
+        dot.className = "dot offline";
+        txt.textContent = "Спит";
+      }
+    }
+
+    wakeServer();
+
+    function switchTab(name, el) {
+      document.querySelectorAll(".tab-pane").forEach(p => p.classList.remove("active"));
+      document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+      document.getElementById(`pane-${name}`).classList.add("active");
+      el.classList.add("active");
+    }
+
+    function switchSubMode(mode, el) {
+      selectPill("submode-switch", el);
+      document.getElementById("sub-pixel").style.display = mode === "pixel" ? "block" : "none";
+      document.getElementById("sub-slice").style.display = mode === "slice" ? "block" : "none";
+    }
+
+    function selectPill(groupId, el) {
+      document.querySelectorAll(`#${groupId} .glass-pill`).forEach(p => p.classList.remove("active"));
+      el.classList.add("active");
+    }
+
+    function getPillValue(groupId) {
+      const active = document.querySelector(`#${groupId} .glass-pill.active`);
+      return active ? active.getAttribute("data-val") : "";
+    }
+
+    function showFileName(inputId, badgeId) {
+      const inp = document.getElementById(inputId);
+      const badge = document.getElementById(badgeId);
+      if (inp.files && inp.files[0]) {
+        const f = inp.files[0];
+        const mb = (f.size / (1024 * 1024)).toFixed(2);
+        badge.style.display = "block";
+        badge.textContent = `📄 ${f.name} (${mb} МБ)`;
+      } else {
+        badge.style.display = "none";
+      }
+    }
+
+    function detectUrlBadge(val) {
+      const u = val.toLowerCase();
+      const b = document.getElementById("scrape-badge");
+      const opts = document.getElementById("sc-web-opts");
+      if (u.includes("vk.com/stickers") || u.includes("vk.ru/stickers")) {
+        b.textContent = "💙 ВКонтакте (стикерпак)";
+        opts.style.display = "none";
+      } else if (u.includes("t.me/addstickers") || u.includes("t.me/addemoji")) {
+        b.textContent = "✈️ Telegram (набор)";
+        opts.style.display = "none";
+      } else if (u.includes("store.line.me")) {
+        b.textContent = "💚 LINE Store";
+        opts.style.display = "none";
+      } else if (u.includes("e.kakao.com")) {
+        b.textContent = "💛 KakaoTalk";
+        opts.style.display = "none";
+      } else {
+        b.textContent = "🌐 Веб-сайт / SPA";
+        opts.style.display = "block";
+      }
+    }
+
+    function setLoading(prefix, state) {
+      document.getElementById(`${prefix}-loader`).style.display = state ? "block" : "none";
+      if (state) {
+        document.getElementById(`${prefix}-err`).style.display = "none";
+        document.getElementById(`${prefix}-res`).style.display = "none";
+      }
+    }
+
+    function showError(prefix, msg) {
+      const el = document.getElementById(`${prefix}-err`);
+      el.style.display = "block";
+      el.textContent = `❌ ${msg}`;
+    }
+
+    function ensureApiBase(prefix) {
+      const base = getApiBase();
+      if (!base) {
+        openSettings();
+        showError(prefix, "Сначала укажите URL сервера Render в настройках (⚙️).");
+        return null;
+      }
+      return base;
+    }
+
+    function downloadBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      return url;
+    }
+
+    function base64ToBlob(b64, mime) {
+      const bin = atob(b64);
+      const len = bin.length;
+      const arr = new Uint8Array(len);
+      for (let i = 0; i < len; i++) arr[i] = bin.charCodeAt(i);
+      return new Blob([arr], { type: mime });
+    }
+
+    function extractFilename(resp, fallback) {
+      const cd = resp.headers.get("Content-Disposition") || "";
+      const m = cd.match(/filename="?([^"]+)"?/i);
+      return m ? m[1] : fallback;
+    }
+
+    // 1. КРОП 512
+    async function runCrop() {
+      const base = ensureApiBase("crop");
+      if (!base) return;
+
+      const fileInp = document.getElementById("crop-file");
+      const urlVal = document.getElementById("crop-url").value.trim();
+      const action = getPillValue("crop-actions");
+      const title = document.getElementById("crop-title").value.trim() || "Sticker Pack 512";
+
+      if ((!fileInp.files || !fileInp.files[0]) && !urlVal) {
+        return showError("crop", "Загрузите файл/архив или вставьте ссылку на набор Telegram.");
+      }
+
+      const fd = new FormData();
+      fd.append("user_id", CURRENT_USER_ID);
+      fd.append("action", action);
+      fd.append("title", title);
+      if (urlVal) fd.append("pack_url", urlVal);
+      if (fileInp.files && fileInp.files[0]) fd.append("file", fileInp.files[0]);
+
+      setLoading("crop", true);
+      try {
+        const resp = await fetch(`${base}/api/crop`, { method: "POST", body: fd });
+        const ct = resp.headers.get("Content-Type") || "";
+        if (ct.includes("application/json")) {
+          const data = await resp.json();
+          if (!data.ok) throw new Error(data.error || "Ошибка сервера");
+          const resBox = document.getElementById("crop-res");
+          resBox.style.display = "block";
+          let html = `<div>✅ Готово! Обработано элементов: <b>${data.count}</b></div>`;
+          (data.packs || []).forEach(p => {
+            html += `<a class="result-link" href="${p.url}" target="_blank">➕ Открыть «${p.title}» (${p.count} шт.)</a>`;
+          });
+          resBox.innerHTML = html;
+        } else {
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const blob = await resp.blob();
+          const fname = extractFilename(resp, "cropped_512.zip");
+          downloadBlob(blob, fname);
+          const resBox = document.getElementById("crop-res");
+          resBox.style.display = "block";
+          resBox.innerHTML = `✅ Файл <b>${fname}</b> готов и скачивается!`;
+        }
+      } catch (e) {
+        showError("crop", e.message);
+      } finally {
+        setLoading("crop", false);
+      }
+    }
+
+    // 2. ВЕКТОР TGS
+    async function runVectorize() {
+      const base = ensureApiBase("vec");
+      if (!base) return;
+
+      const fileInp = document.getElementById("vec-file");
+      if (!fileInp.files || !fileInp.files[0]) {
+        return showError("vec", "Сначала выберите файл (PNG, SVG, GIF, MP4 или JSON).");
+      }
+
+      const fd = new FormData();
+      fd.append("user_id", CURRENT_USER_ID);
+      fd.append("effect_id", document.getElementById("vec-effect").value);
+      fd.append("send_to_chat", document.getElementById("vec-send-chat").checked ? "true" : "false");
+      fd.append("file", fileInp.files[0]);
+
+      setLoading("vec", true);
+      try {
+        const resp = await fetch(`${base}/api/vectorize`, { method: "POST", body: fd });
+        const data = await resp.json();
+        if (!data.ok) throw new Error(data.error || "Ошибка конвертации");
+
+        const blob = base64ToBlob(data.file_base64, "application/gzip");
+        downloadBlob(blob, data.filename || "sticker.tgs");
+
+        const resBox = document.getElementById("vec-res");
+        resBox.style.display = "block";
+        resBox.innerHTML = `✅ Стикер <b>.TGS</b> создан (${data.size_kb} КБ)!${document.getElementById("vec-send-chat").checked ? "<br/>📩 Отправлен вам в чат Telegram." : ""}`;
+      } catch (e) {
+        showError("vec", e.message);
+      } finally {
+        setLoading("vec", false);
+      }
+    }
+
+    // 3A. ПИКСЕЛЬ-АРТ
+    async function runPixel() {
+      const base = ensureApiBase("px");
+      if (!base) return;
+
+      const fileInp = document.getElementById("px-file");
+      if (!fileInp.files || !fileInp.files[0]) {
+        return showError("px", "Выберите файл для конвертации в пиксель-арт.");
+      }
+
+      const fd = new FormData();
+      fd.append("user_id", CURRENT_USER_ID);
+      fd.append("grid_size", document.getElementById("px-grid").value);
+      fd.append("palette", document.getElementById("px-palette").value);
+      fd.append("dither", document.getElementById("px-dither").checked ? "true" : "false");
+      fd.append("outline", document.getElementById("px-outline").checked ? "true" : "false");
+      fd.append("send_to_chat", document.getElementById("px-send-chat").checked ? "true" : "false");
+      fd.append("file", fileInp.files[0]);
+
+      setLoading("px", true);
+      try {
+        const resp = await fetch(`${base}/api/pixel`, { method: "POST", body: fd });
+        const data = await resp.json();
+        if (!data.ok) throw new Error(data.error || "Ошибка пикселизации");
+
+        const blob = base64ToBlob(data.file_base64, "application/gzip");
+        downloadBlob(blob, data.filename || "pixel.tgs");
+
+        const resBox = document.getElementById("px-res");
+        resBox.style.display = "block";
+        resBox.innerHTML = `✅ Пиксель-стикер <b>.TGS</b> готов!${document.getElementById("px-send-chat").checked ? "<br/>📩 Отправлен вам в чат Telegram." : ""}`;
+      } catch (e) {
+        showError("px", e.message);
+      } finally {
+        setLoading("px", false);
+      }
+    }
+
+    // 3B. НАРЕЗКА ЛИСТОВ
+    async function runSlice() {
+      const base = ensureApiBase("sl");
+      if (!base) return;
+
+      const fileInp = document.getElementById("sl-file");
+      if (!fileInp.files || !fileInp.files[0]) {
+        return showError("sl", "Загрузите PNG-лист или .ZIP архив.");
+      }
+
+      const action = getPillValue("sl-actions");
+      const fd = new FormData();
+      fd.append("user_id", CURRENT_USER_ID);
+      fd.append("cols", document.getElementById("sl-cols").value);
+      fd.append("rows", document.getElementById("sl-rows").value);
+      fd.append("action", action);
+      fd.append("title", document.getElementById("sl-title").value.trim() || "Emoji Pack 512");
+      fd.append("file", fileInp.files[0]);
+
+      setLoading("sl", true);
+      try {
+        const resp = await fetch(`${base}/api/slice`, { method: "POST", body: fd });
+        const ct = resp.headers.get("Content-Type") || "";
+        if (ct.includes("application/json")) {
+          const data = await resp.json();
+          if (!data.ok) throw new Error(data.error || "Ошибка нарезки");
+          const resBox = document.getElementById("sl-res");
+          resBox.style.display = "block";
+          let html = `<div>✅ Нарезано объектов: <b>${data.count}</b></div>`;
+          (data.packs || []).forEach(p => {
+            html += `<a class="result-link" href="${p.url}" target="_blank">➕ Открыть «${p.title}» (${p.count} шт.)</a>`;
+          });
+          resBox.innerHTML = html;
+        } else {
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const blob = await resp.blob();
+          const fname = extractFilename(resp, "sliced_512.zip");
+          downloadBlob(blob, fname);
+          const resBox = document.getElementById("sl-res");
+          resBox.style.display = "block";
+          resBox.innerHTML = `✅ Архив <b>${fname}</b> готов и скачивается!`;
+        }
+      } catch (e) {
+        showError("sl", e.message);
+      } finally {
+        setLoading("sl", false);
+      }
+    }
+
+    // 4. ПАРСЕР
+    async function runScrape() {
+      const base = ensureApiBase("sc");
+      if (!base) return;
+
+      const urlVal = document.getElementById("sc-url").value.trim();
+      if (!urlVal.startsWith("http")) {
+        return showError("sc", "Введите корректную ссылку, начинающуюся с http:// или https://");
+      }
+
+      const selected = [];
+      if (document.getElementById("sc-img").checked) selected.push("images");
+      if (document.getElementById("sc-anim").checked) selected.push("anims");
+      if (document.getElementById("sc-json").checked) selected.push("json");
+
+      setLoading("sc", true);
+      try {
+        const resp = await fetch(`${base}/api/scrape`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            user_id: CURRENT_USER_ID,
+            url: urlVal,
+            tg_mode: getPillValue("sc-mode"),
+            selected,
+            use_browser: document.getElementById("sc-browser").checked,
+          }),
+        });
+        const ct = resp.headers.get("Content-Type") || "";
+        if (ct.includes("application/json")) {
+          const data = await resp.json();
+          throw new Error(data.error || "Файлы не найдены");
+        }
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const blob = await resp.blob();
+        const fname = extractFilename(resp, "scraped_media.zip");
+        downloadBlob(blob, fname);
+
+        const resBox = document.getElementById("sc-res");
+        resBox.style.display = "block";
+        resBox.innerHTML = `✅ Архив <b>${fname}</b> собран и скачивается!`;
+      } catch (e) {
+        showError("sc", e.message);
+      } finally {
+        setLoading("sc", false);
+      }
+    }
+  </script>
+</body>
+</html>

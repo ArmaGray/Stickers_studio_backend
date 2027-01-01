@@ -16,6 +16,7 @@ COPY vectorizer.py .
 COPY effects.py .
 COPY parsers.py .
 COPY server.py .
+COPY index.html .
 
 ENV PYTHONUNBUFFERED=1
 ENV PORT=10000
