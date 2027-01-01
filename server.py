@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import gc
 import gzip
 import io
@@ -9,7 +10,7 @@ import random
 import re
 import string
 import zipfile
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import aiohttp
@@ -82,6 +83,38 @@ bot = Bot(token=BOT_TOKEN) if BOT_TOKEN else None
 dp = Dispatcher()
 router = Router()
 dp.include_router(router)
+
+
+async def parse_request_payload(request: web.Request) -> Tuple[Dict[str, str], Optional[str], Optional[bytes]]:
+    """Универсальный парсер: принимает и JSON (base64), и multipart/form-data."""
+    ct = (request.headers.get("Content-Type") or "").lower()
+    if "application/json" in ct:
+        data = await request.json()
+        fields: Dict[str, str] = {}
+        for k, v in data.items():
+            if k not in ("file_base64", "file_name") and v is not None:
+                fields[str(k)] = str(v)
+        file_name = data.get("file_name") or "item.png"
+        file_bytes = None
+        b64_str = data.get("file_base64")
+        if b64_str:
+            file_bytes = base64.b64decode(b64_str)
+        return fields, file_name, file_bytes
+
+    reader = await request.multipart()
+    fields = {}
+    file_name = "item.png"
+    file_bytes = None
+    while True:
+        part = await reader.next()
+        if part is None:
+            break
+        if part.name == "file":
+            file_name = part.filename or "item.png"
+            file_bytes = await part.read()
+        elif part.name:
+            fields[part.name] = await part.text()
+    return fields, file_name, file_bytes
 
 
 def rasterize_svg_local(file_bytes: bytes) -> bytes:
@@ -635,34 +668,15 @@ async def bg_scrape_worker(uid: int, url: str, selected: set, use_browser: bool,
 # --- API Endpoints ---
 
 async def api_crop(request: web.Request):
-    reader = await request.multipart()
-    uid = None
-    action = "zip"
-    pack_url = ""
-    title = "Sticker Pack 512"
-    file_name = "item.png"
-    file_bytes = None
-
-    while True:
-        part = await reader.next()
-        if part is None:
-            break
-        if part.name == "user_id":
-            uid = check_user_allowed(await part.text())
-        elif part.name == "action":
-            action = (await part.text()).strip() or "zip"
-        elif part.name == "pack_url":
-            pack_url = (await part.text()).strip()
-        elif part.name == "title":
-            t = (await part.text()).strip()
-            if t:
-                title = t
-        elif part.name == "file":
-            file_name = part.filename or "item.png"
-            file_bytes = await part.read()
-
+    fields, file_name, file_bytes = await parse_request_payload(request)
+    uid = check_user_allowed(fields.get("user_id"))
     if not uid:
         return web.json_response({"ok": False, "error": "Доступ запрещён"}, status=403)
+
+    action = (fields.get("action") or "zip").strip()
+    pack_url = (fields.get("pack_url") or "").strip()
+    title = (fields.get("title") or "").strip() or "Sticker Pack 512"
+
     if not file_bytes and not pack_url:
         return web.json_response({"ok": False, "error": "Не передан файл или ссылка"}, status=400)
 
@@ -671,106 +685,48 @@ async def api_crop(request: web.Request):
 
 
 async def api_vectorize(request: web.Request):
-    reader = await request.multipart()
-    uid = None
-    effect_id = "none"
-    file_name = "image.png"
-    file_bytes = None
-
-    while True:
-        part = await reader.next()
-        if part is None:
-            break
-        if part.name == "user_id":
-            uid = check_user_allowed(await part.text())
-        elif part.name == "effect_id":
-            effect_id = (await part.text()).strip() or "none"
-        elif part.name == "file":
-            file_name = part.filename or "image.png"
-            file_bytes = await part.read()
-
+    fields, file_name, file_bytes = await parse_request_payload(request)
+    uid = check_user_allowed(fields.get("user_id"))
     if not uid:
         return web.json_response({"ok": False, "error": "Доступ запрещён"}, status=403)
     if not file_bytes:
         return web.json_response({"ok": False, "error": "Файл не загружен"}, status=400)
 
+    effect_id = (fields.get("effect_id") or "none").strip()
     asyncio.create_task(bg_vectorize_worker(uid, effect_id, file_name, file_bytes))
     return web.json_response({"ok": True, "queued": True})
 
 
 async def api_pixel(request: web.Request):
-    reader = await request.multipart()
-    uid = None
-    grid_size = 24
-    palette = "orig"
-    dither = False
-    outline = False
-    keep_white = True
-    file_name = "item.png"
-    file_bytes = None
-
-    while True:
-        part = await reader.next()
-        if part is None:
-            break
-        if part.name == "user_id":
-            uid = check_user_allowed(await part.text())
-        elif part.name == "grid_size":
-            grid_size = int(await part.text() or 24)
-        elif part.name == "palette":
-            palette = (await part.text()).strip() or "orig"
-        elif part.name == "dither":
-            dither = (await part.text()).strip().lower() in ("1", "true", "yes")
-        elif part.name == "outline":
-            outline = (await part.text()).strip().lower() in ("1", "true", "yes")
-        elif part.name == "keep_white":
-            keep_white = (await part.text()).strip().lower() in ("1", "true", "yes")
-        elif part.name == "file":
-            file_name = part.filename or "item.png"
-            file_bytes = await part.read()
-
+    fields, file_name, file_bytes = await parse_request_payload(request)
+    uid = check_user_allowed(fields.get("user_id"))
     if not uid:
         return web.json_response({"ok": False, "error": "Доступ запрещён"}, status=403)
     if not file_bytes:
         return web.json_response({"ok": False, "error": "Файл не загружен"}, status=400)
+
+    grid_size = int(fields.get("grid_size") or 24)
+    palette = (fields.get("palette") or "orig").strip()
+    dither = (fields.get("dither") or "").lower() in ("1", "true", "yes")
+    outline = (fields.get("outline") or "").lower() in ("1", "true", "yes")
+    keep_white = (fields.get("keep_white") or "true").lower() in ("1", "true", "yes")
 
     asyncio.create_task(bg_pixel_worker(uid, grid_size, palette, dither, outline, keep_white, file_name, file_bytes))
     return web.json_response({"ok": True, "queued": True})
 
 
 async def api_slice(request: web.Request):
-    reader = await request.multipart()
-    uid = None
-    cols, rows = 3, 2
-    action = "zip"
-    title = "Emoji Pack 512"
-    file_name = "sheet.png"
-    file_bytes = None
-
-    while True:
-        part = await reader.next()
-        if part is None:
-            break
-        if part.name == "user_id":
-            uid = check_user_allowed(await part.text())
-        elif part.name == "cols":
-            cols = max(1, min(20, int(await part.text() or 3)))
-        elif part.name == "rows":
-            rows = max(1, min(20, int(await part.text() or 2)))
-        elif part.name == "action":
-            action = (await part.text()).strip() or "zip"
-        elif part.name == "title":
-            t = (await part.text()).strip()
-            if t:
-                title = t
-        elif part.name == "file":
-            file_name = part.filename or "sheet.png"
-            file_bytes = await part.read()
-
+    fields, file_name, file_bytes = await parse_request_payload(request)
+    uid = check_user_allowed(fields.get("user_id"))
     if not uid:
         return web.json_response({"ok": False, "error": "Доступ запрещён"}, status=403)
     if not file_bytes:
         return web.json_response({"ok": False, "error": "Файл не загружен"}, status=400)
+
+    cols = max(1, min(20, int(fields.get("cols") or 3)))
+    rows = max(1, min(20, int(fields.get("rows") or 2)))
+    action = (fields.get("action") or "zip").strip()
+    title = (fields.get("title") or "").strip() or "Emoji Pack 512"
 
     asyncio.create_task(bg_slice_worker(uid, cols, rows, action, title, file_name, file_bytes))
     return web.json_response({"ok": True, "queued": True})
