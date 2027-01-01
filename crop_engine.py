@@ -23,6 +23,7 @@ except Exception:
 
 MAX_BYTES_64K = 63000
 MAX_DURATION_SEC = 2.95
+GZIP_MAGIC = bytes([0x1F, 0x8B])
 
 
 def _get_ffmpeg():
@@ -567,7 +568,6 @@ def _process_gif_or_webp_anim(file_bytes):
     total_sec = sum(durations) / 1000.0
     out_sec = min(MAX_DURATION_SEC, max(0.1, total_sec))
 
-    # Точная временная сетка по реальным задержкам кадров, чтобы скорость совпадала 1-в-1 с исходной GIF
     target_fps = 30
     out_frame_count = max(2, min(88, int(round(out_sec * target_fps))))
 
@@ -581,7 +581,6 @@ def _process_gif_or_webp_anim(file_bytes):
     min_x, min_y = 10**9, 10**9
     max_x, max_y = -1, -1
 
-    # Кэшируем декодированные кадры исходника, чтобы не декодировать повторно
     decoded_cache = {}
     for k in range(out_frame_count):
         t_pos = (k / float(out_frame_count)) * total_sec
@@ -644,7 +643,7 @@ def crop_media_to_512(file_bytes, orig_name="item.png"):
     stem = os.path.splitext(os.path.basename(orig_name))[0] or "sticker"
 
     try:
-        if ext == ".tgs" or file_bytes[:2] == b"":
+        if ext == ".tgs" or file_bytes[:2] == GZIP_MAGIC:
             raw_json = gzip.decompress(file_bytes).decode("utf-8")
             lottie_dict = json.loads(raw_json)
             tgs_bytes = _transform_lottie_to_512(lottie_dict)
