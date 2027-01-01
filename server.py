@@ -412,24 +412,19 @@ async def bg_vectorize_worker(uid: int, effect_id: str, file_name: str, file_byt
             low = file_name.lower()
 
             def _work() -> bytes:
-                # 1. Готовый TGS
                 if low.endswith(".tgs") or file_bytes[:2] == b"\x1f\x8b":
                     obj = json.loads(gzip.decompress(file_bytes).decode("utf-8"))
                     return generate_tgs(("lottie", obj), effect_id)
-                # 2. Готовый Lottie JSON
                 if low.endswith(".json") or file_bytes.lstrip()[:1] == b"{":
                     obj = json.loads(file_bytes.decode("utf-8"))
                     return generate_tgs(("lottie", obj), effect_id)
-                # 3. Анимация GIF / видео -> передаём кортеж (("gif_frames", (frames, total_frames)), effect_id)
                 if low.endswith((".gif", ".mp4", ".webm", ".mov")):
                     is_vid = low.endswith((".mp4", ".webm", ".mov"))
                     frames, total_frames = extract_animation_frames(file_bytes, is_video=is_vid)
                     return generate_tgs(("gif_frames", (frames, total_frames)), effect_id)
-                # 4. Статичное изображение / SVG -> передаём ("image", img_bytes)
                 img_b = rasterize_svg_local(file_bytes)
                 return generate_tgs(("image", img_b), effect_id)
 
-            # vectorizer.generate_tgs возвращает только bytes!
             tgs_bytes = await loop.run_in_executor(None, _work)
             kb = round(len(tgs_bytes) / 1024.0, 1)
             stem = os.path.splitext(os.path.basename(file_name))[0] or "sticker"
@@ -802,6 +797,22 @@ async def cmd_start(message: Message):
     )
 
 
+async def setup_telegram_in_background():
+    if not (bot and RENDER_EXTERNAL_URL):
+        return
+    try:
+        webhook_url = f"{RENDER_EXTERNAL_URL}/webhook/{BOT_TOKEN.split(':')[0]}"
+        await bot.set_webhook(webhook_url, drop_pending_updates=True)
+        miniapp_target = MINIAPP_URL or RENDER_EXTERNAL_URL
+        if miniapp_target:
+            await bot.set_chat_menu_button(
+                menu_button=MenuButtonWebApp(text="Открыть Студию", web_app=WebAppInfo(url=miniapp_target))
+            )
+        logger.info("Telegram webhook and menu button configured.")
+    except Exception as e:
+        logger.warning(f"Telegram setup warning (non-fatal): {e}")
+
+
 async def main():
     app = web.Application(middlewares=[cors_middleware], client_max_size=150 * 1024 * 1024)
     app.router.add_get("/", serve_miniapp)
@@ -816,7 +827,7 @@ async def main():
         webhook_path = f"/webhook/{BOT_TOKEN.split(':')[0]}"
 
         async def handle_webhook(request: web.Request):
-            await dp.feed_raw_update(bot, await request.json())
+            asyncio.create_task(dp.feed_raw_update(bot, await request.json()))
             return web.Response(text="OK")
 
         app.router.add_post(webhook_path, handle_webhook)
@@ -825,19 +836,9 @@ async def main():
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", PORT)
     await site.start()
-    logger.info(f"Sticker Studio Pro Backend running on port {PORT}")
+    logger.info(f"Sticker Studio Pro Backend listening on 0.0.0.0:{PORT}")
 
-    if bot and RENDER_EXTERNAL_URL:
-        await bot.set_webhook(f"{RENDER_EXTERNAL_URL}/webhook/{BOT_TOKEN.split(':')[0]}", drop_pending_updates=True)
-        miniapp_target = MINIAPP_URL or RENDER_EXTERNAL_URL
-        if miniapp_target:
-            try:
-                await bot.set_chat_menu_button(
-                    menu_button=MenuButtonWebApp(text="Открыть Студию", web_app=WebAppInfo(url=miniapp_target))
-                )
-            except Exception as e:
-                logger.warning(f"Menu button warning: {e}")
-
+    asyncio.create_task(setup_telegram_in_background())
     await asyncio.Event().wait()
 
 
