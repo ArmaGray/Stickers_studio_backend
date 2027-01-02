@@ -27,7 +27,6 @@ def extract_clean_palette(color_counts, dist_sq_thresh=1400, max_colors=12):
     if not color_counts:
         return [(28, 28, 32)]
 
-    # Тёмными считаем только по-настоящему нейтральные тёмные цвета (контур), а не тёмно-красные/бордовые
     dark_pixels = [
         (rgb, cnt) for rgb, cnt in color_counts.items()
         if _rgb_lum(rgb) < 85 and _rgb_sat(rgb) < 0.35
@@ -51,7 +50,7 @@ def extract_clean_palette(color_counts, dist_sq_thresh=1400, max_colors=12):
             continue
         if lum > 232 and sat < 0.22:
             continue
-        if sat > 0.35 and cnt >= 1:
+        if sat > 0.35 and cnt >= 2:
             accent_candidates.append((rgb, cnt * (1.0 + sat * 6.0)))
 
     accent_candidates.sort(key=lambda x: x[1], reverse=True)
@@ -100,7 +99,6 @@ def extract_clean_palette(color_counts, dist_sq_thresh=1400, max_colors=12):
 
 def build_shared_palette(frames, max_colors=12, dist_sq_thresh=1400):
     all_counts = {}
-    # Сканируем ВСЕ кадры (до 30), чтобы не пропустить красную вспышку на 1-2 кадрах
     step = max(1, len(frames) // 30)
     for frm in frames[::step]:
         rgba = frm.convert("RGBA")
@@ -163,6 +161,39 @@ def clean_grid_majority(grid, gw, gh, protected_indices=None, passes=2):
                     if counts:
                         best_c, best_w = max(counts.items(), key=lambda item: item[1])
                         if best_w >= 5:
+                            nxt_row[x] = best_c
+        cur = nxt
+    return cur
+
+
+def clean_isolated_specks(grid, gw, gh, dark_indices, passes=2):
+    """Удаляет 1-2 пиксельные вкрапления постороннего цвета (например, красные точки на белых лапках)."""
+    cur = [row[:] for row in grid]
+    for _ in range(passes):
+        nxt = [row[:] for row in cur]
+        for y in range(1, gh - 1):
+            r_prev = cur[y - 1]
+            r_curr = cur[y]
+            r_next = cur[y + 1]
+            nxt_row = nxt[y]
+            for x in range(1, gw - 1):
+                c = r_curr[x]
+                if c is None or c in dark_indices:
+                    continue
+                neighbors = (
+                    r_prev[x - 1], r_prev[x], r_prev[x + 1],
+                    r_curr[x - 1], r_curr[x + 1],
+                    r_next[x - 1], r_next[x], r_next[x + 1]
+                )
+                same = sum(1 for nc in neighbors if nc == c)
+                if same <= 1:
+                    counts = {}
+                    for nc in neighbors:
+                        if nc is not None and nc != c and nc not in dark_indices:
+                            counts[nc] = counts.get(nc, 0) + 1
+                    if counts:
+                        best_c, best_w = max(counts.items(), key=lambda item: item[1])
+                        if best_w >= 4:
                             nxt_row[x] = best_c
         cur = nxt
     return cur
@@ -518,8 +549,9 @@ def vectorize_pil_image(
         for i, (pr, pg, pb) in enumerate(palette):
             d = (r - pr) ** 2 + (g - pg) ** 2 + (b - pb) ** 2
             sat_diff = abs(px_sat - _rgb_sat((pr, pg, pb)))
-            if sat_diff > 0.25:
-                d += int((sat_diff * 150) ** 2)
+            # Штрафуем только при значительной разнице в насыщенности, чтобы розоватые тени не улетали в ярко-красный
+            if sat_diff > 0.32:
+                d += int((sat_diff * 115) ** 2)
             if d < best_d:
                 best_d, best_i = d, i
         pal_cache[key] = best_i
@@ -544,6 +576,8 @@ def vectorize_pil_image(
             grid, gw, gh, protected_indices=(dark_pal_indices | white_pal_indices | vivid_pal_indices), passes=passes
         )
 
+    # Убираем 1-2 пиксельные вкрапления постороннего цвета (красные точки на белом фоне лапок)
+    grid = clean_isolated_specks(grid, gw, gh, dark_pal_indices, passes=2)
     grid = clean_outer_fringe_colors(grid, gw, gh, dark_pal_indices, white_pal_indices)
 
     if dark_pal_indices:
