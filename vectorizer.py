@@ -27,11 +27,15 @@ def extract_clean_palette(color_counts, dist_sq_thresh=1400, max_colors=12):
     if not color_counts:
         return [(28, 28, 32)]
 
-    dark_pixels = [(rgb, cnt) for rgb, cnt in color_counts.items() if _rgb_lum(rgb) < 105]
+    # Тёмными считаем только по-настоящему нейтральные тёмные цвета (контур), а не тёмно-красные/бордовые
+    dark_pixels = [
+        (rgb, cnt) for rgb, cnt in color_counts.items()
+        if _rgb_lum(rgb) < 85 and _rgb_sat(rgb) < 0.35
+    ]
     if dark_pixels:
         tot_d = sum(cnt for _, cnt in dark_pixels)
         avg_lum = sum(_rgb_lum(rgb) * cnt for rgb, cnt in dark_pixels) / float(tot_d)
-        c_val = max(24, min(42, int(round(avg_lum * 0.58))))
+        c_val = max(22, min(40, int(round(avg_lum * 0.60))))
         unified_dark = (c_val, c_val, c_val + 2)
     else:
         unified_dark = None
@@ -42,13 +46,13 @@ def extract_clean_palette(color_counts, dist_sq_thresh=1400, max_colors=12):
     accent_candidates = []
     for rgb, cnt in color_counts.items():
         lum = _rgb_lum(rgb)
-        if lum < 105:
-            continue
         sat = _rgb_sat(rgb)
+        if lum < 85 and sat < 0.35:
+            continue
         if lum > 232 and sat < 0.22:
             continue
-        if sat > 0.45 and cnt >= 2:
-            accent_candidates.append((rgb, cnt * (1.0 + sat * 4.0)))
+        if sat > 0.35 and cnt >= 1:
+            accent_candidates.append((rgb, cnt * (1.0 + sat * 6.0)))
 
     accent_candidates.sort(key=lambda x: x[1], reverse=True)
     accents = []
@@ -58,20 +62,23 @@ def extract_clean_palette(color_counts, dist_sq_thresh=1400, max_colors=12):
         accents.append(unified_white)
 
     for rgb, _ in accent_candidates:
-        if all((rgb[0] - ar) ** 2 + (rgb[1] - ag) ** 2 + (rgb[2] - ab) ** 2 > 1800 for ar, ag, ab in accents):
+        if all((rgb[0] - ar) ** 2 + (rgb[1] - ag) ** 2 + (rgb[2] - ab) ** 2 > 1400 for ar, ag, ab in accents):
             accents.append(rgb)
-        if len(accents) >= max(4, max_colors // 2):
+        if len(accents) >= max(6, max_colors // 2):
             break
 
     clusters = [{"rgb": rgb, "count": 999999, "locked": True} for rgb in accents]
 
     for rgb, cnt in sorted(color_counts.items(), key=lambda x: x[1], reverse=True):
         lum = _rgb_lum(rgb)
-        if lum < 105 or (lum > 232 and _rgb_sat(rgb) < 0.22):
+        sat = _rgb_sat(rgb)
+        if (lum < 85 and sat < 0.35) or (lum > 232 and sat < 0.22):
             continue
         placed = False
         for cl in clusters:
             cr, cg, cb = cl["rgb"]
+            if abs(sat - _rgb_sat((cr, cg, cb))) > 0.28:
+                continue
             if (rgb[0] - cr) ** 2 + (rgb[1] - cg) ** 2 + (rgb[2] - cb) ** 2 <= dist_sq_thresh:
                 if not cl.get("locked"):
                     tot = cl["count"] + cnt
@@ -91,10 +98,11 @@ def extract_clean_palette(color_counts, dist_sq_thresh=1400, max_colors=12):
     return res if res else [(28, 28, 32)]
 
 
-def build_shared_palette(frames, max_colors=11, dist_sq_thresh=1400):
+def build_shared_palette(frames, max_colors=12, dist_sq_thresh=1400):
     all_counts = {}
-    sample_step = max(1, len(frames) // 6)
-    for frm in frames[::sample_step]:
+    # Сканируем ВСЕ кадры (до 30), чтобы не пропустить красную вспышку на 1-2 кадрах
+    step = max(1, len(frames) // 30)
+    for frm in frames[::step]:
         rgba = frm.convert("RGBA")
         w, h = rgba.size
         if w == 0 or h == 0:
@@ -109,7 +117,7 @@ def build_shared_palette(frames, max_colors=11, dist_sq_thresh=1400):
         q_px = list(q.getdata())
         a_px = list(sa.getdata())
         for idx, a in enumerate(a_px):
-            if a < 215:
+            if a < 140:
                 continue
             c_idx = q_px[idx]
             rgb = (pal_raw[c_idx * 3], pal_raw[c_idx * 3 + 1], pal_raw[c_idx * 3 + 2])
@@ -161,7 +169,6 @@ def clean_grid_majority(grid, gw, gh, protected_indices=None, passes=2):
 
 
 def clean_outer_fringe_colors(grid, gw, gh, dark_indices, white_indices):
-    """Заменяет тонкую размытую светлую/мутную кайму (1-2 px) на внешнем краю на цвет соседней заливки."""
     cur = [row[:] for row in grid]
     for _ in range(2):
         nxt = [row[:] for row in cur]
@@ -174,14 +181,12 @@ def clean_outer_fringe_colors(grid, gw, gh, dark_indices, white_indices):
                 c = r_curr[x]
                 if c is None or c in dark_indices:
                     continue
-                # Проверяем, касается ли пиксель пустого прозрачного фона
                 touches_bg = (
                     r_prev[x] is None or r_next[x] is None or
                     r_curr[x - 1] is None or r_curr[x + 1] is None
                 )
                 if not touches_bg:
                     continue
-                # Считаем, сколько таких же пикселей рядом (если <= 3, это тонкая мутная кайма/антиалиасинг)
                 same_8 = (
                     (r_prev[x - 1] == c) + (r_prev[x] == c) + (r_prev[x + 1] == c) +
                     (r_curr[x - 1] == c) + (r_curr[x + 1] == c) +
@@ -453,7 +458,7 @@ def vectorize_pil_image(
         if up_scale > 1.05:
             im = im.resize((int(w0 * up_scale), int(h0 * up_scale)), Image.Resampling.BICUBIC)
         r_ch, g_ch, b_ch, a_ch = im.split()
-        a_ch = a_ch.point(lambda p: 255 if p >= 210 else 0)
+        a_ch = a_ch.point(lambda p: 255 if p >= 140 else 0)
         im = Image.merge("RGBA", (r_ch, g_ch, b_ch, a_ch))
         bbox = im.getbbox()
         if bbox:
@@ -484,12 +489,12 @@ def vectorize_pil_image(
     if fixed_palette is not None:
         palette = fixed_palette
     else:
-        quantized = rgb_img.quantize(colors=max(20, max_colors * 3), method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+        quantized = rgb_img.quantize(colors=max(24, max_colors * 3), method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
         pal_raw = quantized.getpalette()
         q_pixels = list(quantized.getdata())
         all_counts = {}
         for idx_p, a_val in enumerate(a_pixels):
-            if a_val < 215:
+            if a_val < 140:
                 continue
             c_idx = q_pixels[idx_p]
             rgb = (pal_raw[c_idx * 3], pal_raw[c_idx * 3 + 1], pal_raw[c_idx * 3 + 2])
@@ -499,17 +504,22 @@ def vectorize_pil_image(
         palette = extract_clean_palette(all_counts, dist_sq_thresh=1400, max_colors=max_colors)
 
     pal_cache = {}
-    dark_pal_indices = {i for i, rgb in enumerate(palette) if _rgb_lum(rgb) < 105}
+    dark_pal_indices = {i for i, rgb in enumerate(palette) if _rgb_lum(rgb) < 85 and _rgb_sat(rgb) < 0.35}
     white_pal_indices = {i for i, rgb in enumerate(palette) if _rgb_lum(rgb) > 235 and _rgb_sat(rgb) < 0.22}
+    vivid_pal_indices = {i for i, rgb in enumerate(palette) if _rgb_sat(rgb) > 0.35}
 
     def nearest_pal_idx(r, g, b):
         key = (r >> 2, g >> 2, b >> 2)
         cached = pal_cache.get(key)
         if cached is not None:
             return cached
-        best_i, best_d = 0, 9999999
+        px_sat = _rgb_sat((r, g, b))
+        best_i, best_d = 0, 99999999
         for i, (pr, pg, pb) in enumerate(palette):
             d = (r - pr) ** 2 + (g - pg) ** 2 + (b - pb) ** 2
+            sat_diff = abs(px_sat - _rgb_sat((pr, pg, pb)))
+            if sat_diff > 0.25:
+                d += int((sat_diff * 150) ** 2)
             if d < best_d:
                 best_d, best_i = d, i
         pal_cache[key] = best_i
@@ -522,18 +532,18 @@ def vectorize_pil_image(
         for x in range(gw):
             idx_p = row_off + x
             a_val = a_pixels[idx_p]
-            # Отсекаем размытую полупрозрачную кайму по внешнему краю
-            if a_val >= 195:
+            if a_val >= 140:
                 r, g, b = rgb_pixels[idx_p]
                 lum = r * 0.299 + g * 0.587 + b * 0.114
-                if a_val < 230 and lum > 195:
+                if a_val < 220 and lum > 195:
                     continue
                 row_g[x] = nearest_pal_idx(r, g, b)
 
     if passes > 0:
-        grid = clean_grid_majority(grid, gw, gh, protected_indices=(dark_pal_indices | white_pal_indices), passes=passes)
+        grid = clean_grid_majority(
+            grid, gw, gh, protected_indices=(dark_pal_indices | white_pal_indices | vivid_pal_indices), passes=passes
+        )
 
-    # Поглощаем тонкую мутную/белёсую кайму (1-2 px) по внешнему краю цветных фигур (звёздочек и т.д.)
     grid = clean_outer_fringe_colors(grid, gw, gh, dark_pal_indices, white_pal_indices)
 
     if dark_pal_indices:
@@ -550,7 +560,10 @@ def vectorize_pil_image(
 
     min_area = max(3, int(gw * gh * 0.0004))
     sorted_colors = sorted(
-        [(c, cnt) for c, cnt in used_indices.items() if cnt >= min_area or c in dark_pal_indices or c in white_pal_indices],
+        [
+            (c, cnt) for c, cnt in used_indices.items()
+            if cnt >= min_area or c in dark_pal_indices or c in white_pal_indices or c in vivid_pal_indices
+        ],
         key=lambda item: item[1],
         reverse=True
     )
@@ -562,7 +575,7 @@ def vectorize_pil_image(
         key=lambda c: _rgb_lum(palette[c])
     )
     dark_lum = _rgb_lum(palette[darkest_idx])
-    has_dark_outline = dark_lum < 110
+    has_dark_outline = dark_lum < 90 and _rgb_sat(palette[darkest_idx]) < 0.35
 
     scale_x = final_w / gw
     scale_y = final_h / gh
@@ -923,7 +936,7 @@ def wrap_lottie_with_effect(base_lottie, effect_id):
         fit_scale = min(fit_box / orig_w, fit_box / orig_h) * 100.0
 
     orig_layers = json.loads(json.dumps(base_lottie.get("layers", [])))
-    used_inds = {lyr.get("ind") for lyr in orig_layers if isinstance(lyr.get("ind"), int)}
+    used_inds = {lyr.get("ind") for lyr in orig_layers if isinstance(lyr, int) or (isinstance(lyr, dict) and isinstance(lyr.get("ind"), int))}
     ctrl_ind = (max(used_inds) + 1) if used_inds else 99999
 
     time_ratio = total_frames / float(max(1, orig_op - orig_ip))
@@ -974,15 +987,15 @@ def build_animated_gif_tgs(frames, total_frames, effect_id):
                 union_box[3] = max(union_box[3], b[3])
     fixed_box = tuple(union_box) if union_box else None
 
-    shared_pal_11 = build_shared_palette(frames, max_colors=11, dist_sq_thresh=1400)
-    shared_pal_9 = build_shared_palette(frames, max_colors=9, dist_sq_thresh=1750)
+    shared_pal_12 = build_shared_palette(frames, max_colors=12, dist_sq_thresh=1400)
+    shared_pal_10 = build_shared_palette(frames, max_colors=10, dist_sq_thresh=1750)
     shared_pal_8 = build_shared_palette(frames, max_colors=8, dist_sq_thresh=2000)
 
     presets = [
-        (min(len(frames), 14), 225, shared_pal_11, 0.30, 1),
-        (min(len(frames), 12), 210, shared_pal_11, 0.33, 0),
-        (min(len(frames), 10), 195, shared_pal_11, 0.36, 0),
-        (min(len(frames), 9), 180, shared_pal_9, 0.40, 0),
+        (min(len(frames), 14), 225, shared_pal_12, 0.30, 1),
+        (min(len(frames), 12), 210, shared_pal_12, 0.33, 0),
+        (min(len(frames), 10), 195, shared_pal_12, 0.36, 0),
+        (min(len(frames), 9), 180, shared_pal_10, 0.40, 0),
         (min(len(frames), 8), 165, shared_pal_8, 0.46, 0),
         (min(len(frames), 7), 150, shared_pal_8, 0.54, 0),
     ]
